@@ -16,7 +16,8 @@ const tripSchema = new mongoose.Schema({
     departure: { date: Date, flightNumber: String, details: String }
   },
   inclusions: [String],
-  exclusions: [String]
+  exclusions: [String],
+  omittedServices: { type: [String], default: [] }
 }, { timestamps: true });
 
 module.exports = mongoose.model('Trip', tripSchema);
