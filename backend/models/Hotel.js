@@ -16,6 +16,8 @@ const hotelSchema = new mongoose.Schema({
   userRatingsTotal: { type: Number },
   website: { type: String },
   photoUrl: { type: String },
+  photoSource: { type: String, enum: ['uploaded', 'url', 'website', ''], default: '' },
+  photoUpdatedAt: { type: Date },
   standardRate: { type: Number },
   notes: { type: String },
   bookingCount: { type: Number, default: 0 },

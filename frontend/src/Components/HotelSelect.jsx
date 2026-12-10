@@ -220,8 +220,7 @@ export function HotelSelect({
         rating: details.rating,
         userRatingsTotal: details.userRatingsTotal,
         phone: details.phone,
-        website: details.website,
-        photoUrl: details.photoUrl
+        website: details.website
       })).unwrap();
 
       toast.success(`Selected "${savedHotel.name}" from Google Places`);

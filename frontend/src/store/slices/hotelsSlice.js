@@ -18,10 +18,40 @@ export const updateHotel = createAsyncThunk('hotels/updateHotel', async ({ id, d
   return response.data;
 });
 
+export const saveHotelPhoto = createAsyncThunk('hotels/saveHotelPhoto', async ({ id, payload }, { rejectWithValue }) => {
+  try {
+    const response = await axios.post(`${API_URL}/api/hotels/${id}/photo`, payload);
+    return response.data;
+  } catch (err) {
+    return rejectWithValue(err.response?.data?.message || err.message || 'Failed to save hotel photo');
+  }
+});
+
+export const removeHotelPhoto = createAsyncThunk('hotels/removeHotelPhoto', async (id, { rejectWithValue }) => {
+  try {
+    const response = await axios.delete(`${API_URL}/api/hotels/${id}/photo`);
+    return response.data;
+  } catch (err) {
+    return rejectWithValue(err.response?.data?.message || err.message || 'Failed to remove hotel photo');
+  }
+});
+
 export const deleteHotel = createAsyncThunk('hotels/deleteHotel', async (id) => {
   await axios.delete(`${API_URL}/api/hotels/${id}`);
   return id;
 });
+
+function mergeUpdatedHotel(state, updated) {
+  const index = state.items.findIndex(h => h._id === updated._id);
+  if (index !== -1) {
+    // Preserve computed usageCount returned by GET /api/hotels
+    state.items[index] = {
+      ...state.items[index],
+      ...updated,
+      usageCount: updated.usageCount !== undefined ? updated.usageCount : state.items[index].usageCount
+    };
+  }
+}
 
 const hotelsSlice = createSlice({
   name: 'hotels',
@@ -53,16 +83,23 @@ const hotelsSlice = createSlice({
           h => h._id === action.payload._id || (action.payload.placeId && h.placeId === action.payload.placeId)
         );
         if (index !== -1) {
-          state.items[index] = action.payload;
+          state.items[index] = {
+            ...state.items[index],
+            ...action.payload,
+            usageCount: action.payload.usageCount !== undefined ? action.payload.usageCount : state.items[index].usageCount
+          };
         } else {
           state.items.unshift(action.payload);
         }
       })
       .addCase(updateHotel.fulfilled, (state, action) => {
-        const index = state.items.findIndex(h => h._id === action.payload._id);
-        if (index !== -1) {
-          state.items[index] = action.payload;
-        }
+        mergeUpdatedHotel(state, action.payload);
+      })
+      .addCase(saveHotelPhoto.fulfilled, (state, action) => {
+        mergeUpdatedHotel(state, action.payload);
+      })
+      .addCase(removeHotelPhoto.fulfilled, (state, action) => {
+        mergeUpdatedHotel(state, action.payload);
       })
       .addCase(deleteHotel.fulfilled, (state, action) => {
         state.items = state.items.filter(h => h._id !== action.payload);

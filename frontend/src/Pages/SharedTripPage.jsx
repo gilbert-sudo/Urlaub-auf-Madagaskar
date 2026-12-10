@@ -4,6 +4,7 @@ import { useDispatch, useSelector } from 'react-redux';
 import { fetchSharedTrip } from '../store/slices/tripsSlice';
 import { GoogleMap, useJsApiLoader, MarkerF, InfoWindowF, PolylineF, OverlayViewF, OverlayView } from '@react-google-maps/api';
 import { MapPin, Calendar, Bed, Car, Clock, Phone, Map as MapIcon, Compass, CheckCircle2, XCircle, Info, Plane, List } from 'lucide-react';
+import { resolveStoredHotelPhotoUrl } from '../utils/hotelPhoto';
 
 const libraries = ['places'];
 
@@ -142,9 +143,10 @@ export function SharedTripPage() {
       setLocationData(prev => ({ ...prev, [activeDayIndex]: null }));
 
       try {
-        let photoUrl = null;
+        // Prefer the hotel's permanent stored photo ($0/mo, never expires) before calling Google Places
+        let photoUrl = resolveStoredHotelPhotoUrl(day.hotel) || null;
         let extract = null;
-        let title = null;
+        let title = day.hotel?.name || null;
 
         // Clean destination name from activities
         let cleanDestName = day.activities.split('-').pop().trim();
@@ -152,8 +154,8 @@ export function SharedTripPage() {
            cleanDestName = cleanDestName.split(/ in /i).pop().trim();
         }
 
-        // 1. Try Google Places with multiple fallback queries
-        if (window.google && mapRef.current) {
+        // 1. Try Google Places only if no permanent hotel photo is stored yet
+        if (!photoUrl && window.google && mapRef.current) {
           const service = new window.google.maps.places.PlacesService(mapRef.current);
           
           const queriesToTry = [];

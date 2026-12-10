@@ -3,6 +3,58 @@
 let placesServiceInstance = null;
 let autocompleteServiceInstance = null;
 
+// In-memory session-only cache for fresh Google Places photo URLs (never persisted to DB).
+// Complies with Google Maps Platform ToS §3.2.3(b) and prevents redundant API calls during a session.
+const LIVE_PHOTO_TTL_MS = 45 * 60 * 1000; // 45 minutes
+const livePhotoCache = new Map(); // placeId -> { url: string | null, fetchedAt: number }
+const livePhotoInFlight = new Map(); // placeId -> Promise<string | null>
+const MAX_CONCURRENT_PHOTO_REQUESTS = 3;
+let activePhotoRequests = 0;
+const photoQueue = [];
+const PLACES_NEW_UNAVAILABLE_KEY = 'klaus_places_new_unavailable';
+let placesNewUnavailable = (() => {
+  try {
+    return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(PLACES_NEW_UNAVAILABLE_KEY) === '1';
+  } catch {
+    return false;
+  }
+})();
+let placesNewProbePromise = null;
+
+function markPlacesNewUnavailable() {
+  placesNewUnavailable = true;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(PLACES_NEW_UNAVAILABLE_KEY, '1');
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function runNextPhotoTask() {
+  if (activePhotoRequests >= MAX_CONCURRENT_PHOTO_REQUESTS || photoQueue.length === 0) return;
+  const next = photoQueue.shift();
+  activePhotoRequests++;
+  next().finally(() => {
+    activePhotoRequests--;
+    runNextPhotoTask();
+  });
+}
+
+function enqueuePhotoTask(taskFn) {
+  return new Promise((resolve) => {
+    photoQueue.push(async () => {
+      try {
+        resolve(await taskFn());
+      } catch {
+        resolve(null);
+      }
+    });
+    runNextPhotoTask();
+  });
+}
+
 function getServices() {
   if (typeof window === 'undefined' || !window.google || !window.google.maps || !window.google.maps.places) {
     return { autocompleteService: null, placesService: null };
@@ -170,8 +222,7 @@ export async function getGooglePlaceDetails(placeId) {
           'rating',
           'user_ratings_total',
           'international_phone_number',
-          'website',
-          'photos'
+          'website'
         ]
       },
       (place, status) => {
@@ -202,10 +253,6 @@ export async function getGooglePlaceDetails(placeId) {
             }
           }
 
-          const photoUrl = place.photos && place.photos.length > 0 
-            ? place.photos[0].getUrl({ maxWidth: 600, maxHeight: 450 }) 
-            : null;
-
           resolve({
             placeId: place.place_id,
             name: place.name,
@@ -217,8 +264,7 @@ export async function getGooglePlaceDetails(placeId) {
             rating: place.rating || null,
             userRatingsTotal: place.user_ratings_total || 0,
             phone: place.international_phone_number || '',
-            website: place.website || '',
-            photoUrl: photoUrl || ''
+            website: place.website || ''
           });
         } else {
           reject(new Error(`Failed to fetch place details: ${status}`));
@@ -226,6 +272,95 @@ export async function getGooglePlaceDetails(placeId) {
       }
     );
   });
+}
+
+/**
+ * Fetches a fresh, session-only Google Places photo URL on-demand using a saved placeId.
+ * - Uses Places API (New) Place.fetchFields({ fields: ['photos'] }) when available
+ *   (Place Details Essentials IDs-Only SKU = unlimited free metadata lookup),
+ *   falling back to legacy PlacesService.getDetails({ placeId, fields: ['photos'] }).
+ * - Never persisted to DB; cached strictly in browser RAM for the active session.
+ */
+export async function fetchFreshGooglePlacePhoto(placeId, { maxWidth = 480, maxHeight = 320 } = {}) {
+  if (!placeId) return null;
+
+  const cached = livePhotoCache.get(placeId);
+  if (cached && Date.now() - cached.fetchedAt < LIVE_PHOTO_TTL_MS) {
+    return cached.url;
+  }
+
+  if (livePhotoInFlight.has(placeId)) {
+    return livePhotoInFlight.get(placeId);
+  }
+
+  const promise = enqueuePhotoTask(async () => {
+    if (typeof window === 'undefined' || !window.google?.maps?.places) {
+      return null;
+    }
+
+    let freshUrl = null;
+
+    // 1. Prefer Places API (New) Place class (photos field = Essentials IDs Only -> unlimited free).
+    // Serialize the very first probe so concurrent cards don't fire duplicate 403s if Places API (New) isn't enabled yet.
+    if (!placesNewUnavailable && typeof window.google.maps.places.Place === 'function') {
+      if (placesNewProbePromise) {
+        await placesNewProbePromise.catch(() => {});
+      }
+      if (!placesNewUnavailable) {
+        const tryFetchNew = async () => {
+          const place = new window.google.maps.places.Place({ id: placeId });
+          await place.fetchFields({ fields: ['photos'] });
+          if (Array.isArray(place.photos) && place.photos.length > 0) {
+            return place.photos[0].getURI({ maxWidthPx: maxWidth, maxHeightPx: maxHeight });
+          }
+          return null;
+        };
+
+        const runAttempt = tryFetchNew().catch((err) => {
+          const msg = String(err?.message || err || '').toLowerCase();
+          if (msg.includes('not been used') || msg.includes('disabled') || msg.includes('denied') || msg.includes('403')) {
+            markPlacesNewUnavailable();
+          }
+          return null;
+        });
+
+        if (!placesNewProbePromise) {
+          placesNewProbePromise = runAttempt;
+        }
+        freshUrl = await runAttempt;
+      }
+    }
+
+    // 2. Fallback to legacy PlacesService requesting ONLY 'photos'
+    if (!freshUrl) {
+      const { placesService } = getServices();
+      if (placesService) {
+        freshUrl = await new Promise((resolve) => {
+          placesService.getDetails(
+            { placeId, fields: ['photos'] },
+            (place, status) => {
+              if (
+                status === window.google.maps.places.PlacesServiceStatus.OK &&
+                place?.photos?.length > 0
+              ) {
+                resolve(place.photos[0].getUrl({ maxWidth, maxHeight }));
+              } else {
+                resolve(null);
+              }
+            }
+          );
+        });
+      }
+    }
+
+    livePhotoCache.set(placeId, { url: freshUrl, fetchedAt: Date.now() });
+    return freshUrl;
+  }).finally(() => {
+    livePhotoInFlight.delete(placeId);
+  });
+
+  livePhotoInFlight.set(placeId, promise);
+  return promise;
 }
 
 /**

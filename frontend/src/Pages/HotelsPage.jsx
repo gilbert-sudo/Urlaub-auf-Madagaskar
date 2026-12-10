@@ -3,6 +3,9 @@ import { useDispatch, useSelector } from 'react-redux';
 import { fetchHotels, deleteHotel } from '../store/slices/hotelsSlice';
 import { Card } from '../Components/Card';
 import { HotelSelect } from '../Components/HotelSelect';
+import { HotelPhotoBanner } from '../Components/HotelPhotoBanner';
+import { HotelPhotoModal } from '../Components/HotelPhotoModal';
+import { useJsApiLoader } from '@react-google-maps/api';
 import { 
   Building, 
   MapPin, 
@@ -21,10 +24,13 @@ import {
   Sparkles,
   X,
   Filter,
-  ShieldAlert
+  ShieldAlert,
+  Camera
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
+
+const GOOGLE_MAPS_LIBRARIES = ['places'];
 
 // Status badge styling adhering strictly to design.md Section 3
 const STATUS_CONFIG = {
@@ -68,6 +74,16 @@ export function HotelsPage() {
   // Destructive delete confirmation modal state
   const [hotelToDelete, setHotelToDelete] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
+
+  // Permanent photo manager modal state
+  const [hotelForPhoto, setHotelForPhoto] = useState(null);
+
+  // Shared Google Maps script loader for lazy placeId photo fallback
+  const { isLoaded: isGoogleLoaded } = useJsApiLoader({
+    id: 'google-map-script',
+    googleMapsApiKey: import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '',
+    libraries: GOOGLE_MAPS_LIBRARIES
+  });
 
   useEffect(() => {
     dispatch(fetchHotels());
@@ -326,28 +342,9 @@ export function HotelsPage() {
                         : 'border-slate-200/80 dark:border-slate-800 hover:border-brand-primary/40 shadow-xs hover:shadow-md'
                     }`}
                   >
-                    {/* 1. UNIFORM BANNER (h-32) - CONSISTENT FOR BOTH IMAGE & NON-IMAGE HOTELS */}
+                    {/* 1. UNIFORM BANNER (h-32) - PERMANENT PHOTO -> LAZY PLACE_ID FALLBACK -> ATELIER RETREAT */}
                     <div className="h-32 w-full relative overflow-hidden bg-slate-900 shrink-0 select-none">
-                      {hotel.photoUrl ? (
-                        <>
-                          <img 
-                            src={hotel.photoUrl} 
-                            alt={hotel.name} 
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" 
-                            loading="lazy"
-                          />
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-black/20" />
-                        </>
-                      ) : (
-                        <div className="w-full h-full bg-gradient-to-br from-slate-900 via-[#261510] to-[#3a1b14] dark:from-slate-950 dark:via-[#1c110e] dark:to-slate-900 flex items-center justify-center relative overflow-hidden">
-                          <div className="absolute inset-0 opacity-15 bg-[radial-gradient(#f59e0b_1px,transparent_1px)] [background-size:12px_12px]" />
-                          <div className="absolute -right-3 -bottom-3 w-20 h-20 rounded-full bg-brand-primary/20 blur-xl pointer-events-none" />
-                          <div className="flex flex-col items-center justify-center text-center z-0 opacity-60 group-hover:opacity-80 transition-opacity">
-                            <Bed size={24} className="text-amber-300/80 mb-0.5" />
-                            <span className="text-[9px] uppercase font-black tracking-widest text-amber-100/80">Atelier Retreat</span>
-                          </div>
-                        </div>
-                      )}
+                      <HotelPhotoBanner hotel={hotel} isGoogleLoaded={isGoogleLoaded} />
 
                       {/* OVERLAY TOP LEFT: Rating or Lodge Category */}
                       <div className="absolute top-2.5 left-2.5 z-10 flex items-center gap-1.5">
@@ -366,8 +363,20 @@ export function HotelsPage() {
                         )}
                       </div>
 
-                      {/* OVERLAY TOP RIGHT: PROMINENT DELETE ACTION BUTTON */}
-                      <div className="absolute top-2.5 right-2.5 z-10">
+                      {/* OVERLAY TOP RIGHT: EDIT PHOTO & DELETE ACTION BUTTONS */}
+                      <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setHotelForPhoto(hotel);
+                          }}
+                          className="w-7 h-7 rounded-full bg-black/60 hover:bg-brand-primary text-white/90 hover:text-white backdrop-blur-md flex items-center justify-center transition-all duration-200 shadow-sm border border-white/20 hover:border-brand-primary hover:scale-110 active:scale-95 group/cam cursor-pointer"
+                          title={`Set permanent photo for "${hotel.name}"`}
+                          aria-label={`Edit photo for ${hotel.name}`}
+                        >
+                          <Camera size={12} className="transition-transform group-hover/cam:scale-110" />
+                        </button>
                         <button
                           type="button"
                           onClick={(e) => {
@@ -620,7 +629,15 @@ export function HotelsPage() {
       )}
 
       {/* ========================================================= */}
-      {/* 3. DESTRUCTIVE ACTION MODAL (design.md Section 8)         */}
+      {/* 4. PERMANENT HOTEL PHOTO MANAGER MODAL                    */}
+      {/* ========================================================= */}
+      <HotelPhotoModal
+        hotel={hotelForPhoto}
+        onClose={() => setHotelForPhoto(null)}
+      />
+
+      {/* ========================================================= */}
+      {/* 5. DESTRUCTIVE ACTION MODAL (design.md Section 8)         */}
       {/* ========================================================= */}
       <AnimatePresence>
         {hotelToDelete && (
