@@ -5,6 +5,7 @@ import { fetchSharedTrip } from '../store/slices/tripsSlice';
 import { GoogleMap, useJsApiLoader, MarkerF, InfoWindowF, PolylineF, OverlayViewF, OverlayView } from '@react-google-maps/api';
 import { MapPin, Calendar, Bed, Car, Clock, Phone, Map as MapIcon, Compass, CheckCircle2, XCircle, Info, Plane, List } from 'lucide-react';
 import { resolveStoredHotelPhotoUrl } from '../utils/hotelPhoto';
+import { normalizeDayActivities, getCategoryConfig, getTimeSlotConfig } from '../utils/activityHelpers';
 
 const libraries = ['places'];
 
@@ -148,8 +149,9 @@ export function SharedTripPage() {
         let extract = null;
         let title = day.hotel?.name || null;
 
-        // Clean destination name from activities
-        let cleanDestName = day.activities.split('-').pop().trim();
+        // Clean destination name from activities or locationDetails safely
+        const rawActivityLabel = day.activities || day.locationDetails || day.hotel?.city || day.hotel?.name || 'Madagascar';
+        let cleanDestName = String(rawActivityLabel).split('•')[0].split('-').pop().trim();
         if (cleanDestName.toLowerCase().includes(' in ')) {
            cleanDestName = cleanDestName.split(/ in /i).pop().trim();
         }
@@ -423,9 +425,60 @@ export function SharedTripPage() {
                         </div>
                       </div>
 
-                      <p className={`text-base leading-relaxed text-gray-700 pl-[3.75rem] ${!isActive && 'line-clamp-2'}`}>
-                        {day.activities}
-                      </p>
+                      {(() => {
+                        const dayActs = normalizeDayActivities(day);
+                        if (dayActs.length === 0) {
+                          return (
+                            <p className="text-sm italic text-gray-400 pl-[3.75rem]">
+                              Leisure & exploration day
+                            </p>
+                          );
+                        }
+                        if (dayActs.length === 1 && !dayActs[0].timeSlot && !dayActs[0].notes) {
+                          return (
+                            <p className={`text-base font-semibold leading-relaxed text-gray-800 pl-[3.75rem] ${!isActive && 'line-clamp-2'}`}>
+                              {dayActs[0].title}
+                            </p>
+                          );
+                        }
+                        const visibleActs = isActive ? dayActs : dayActs.slice(0, 2);
+                        return (
+                          <div className="pl-[3.75rem] space-y-2">
+                            {visibleActs.map((act, aIdx) => {
+                              const catCfg = getCategoryConfig(act.category, act.title);
+                              const CatIcon = catCfg.icon;
+                              const slotCfg = act.timeSlot ? getTimeSlotConfig(act.timeSlot) : null;
+                              return (
+                                <div key={aIdx} className="flex items-start gap-2.5">
+                                  <div className={`w-6 h-6 rounded-lg ${catCfg.solidBg} text-white flex items-center justify-center shrink-0 mt-0.5`}>
+                                    <CatIcon size={12} />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="flex items-center flex-wrap gap-1.5">
+                                      {slotCfg && (
+                                        <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider ${slotCfg.solidBadge}`}>
+                                          {act.timeSlot}
+                                        </span>
+                                      )}
+                                      <span className="text-sm font-bold text-gray-900 leading-snug">
+                                        {act.title}
+                                      </span>
+                                    </div>
+                                    {isActive && act.notes && (
+                                      <p className="text-xs text-gray-500 mt-0.5 leading-relaxed">{act.notes}</p>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                            {!isActive && dayActs.length > 2 && (
+                              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-black bg-stone-900 text-white">
+                                +{dayActs.length - 2} more planned
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {(day.hotel?.name || day.driver?.name) && (
                         <div className="flex flex-wrap gap-2 mt-2 pl-[3.75rem]">
@@ -588,7 +641,37 @@ export function SharedTripPage() {
                               <span className="ml-2 inline-block px-1.5 py-0.5 bg-brand-primary/10 text-brand-primary rounded text-[9px]">D{item.dayNumber}</span>
                             </div>
                           </div>
-                          <h3 className="font-black text-base mb-2 leading-tight text-gray-900">{item.activities}</h3>
+                          {(() => {
+                            const dayActs = normalizeDayActivities(item);
+                            if (dayActs.length > 1) {
+                              return (
+                                <div className="space-y-1.5 mb-2.5">
+                                  {dayActs.map((act, aIdx) => {
+                                    const catCfg = getCategoryConfig(act.category, act.title);
+                                    const slotCfg = act.timeSlot ? getTimeSlotConfig(act.timeSlot) : null;
+                                    return (
+                                      <div key={aIdx} className="flex items-start gap-1.5">
+                                        <span className={`w-2 h-2 rounded-full ${catCfg.dotClass} mt-1.5 shrink-0`} />
+                                        <div className="min-w-0 flex items-center flex-wrap gap-1">
+                                          {slotCfg && (
+                                            <span className={`px-1.5 py-0.5 rounded-full text-[8px] font-black uppercase ${slotCfg.solidBadge}`}>
+                                              {act.timeSlot}
+                                            </span>
+                                          )}
+                                          <span className="font-black text-xs text-gray-900 leading-snug">{act.title}</span>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              );
+                            }
+                            return (
+                              <h3 className="font-black text-base mb-2 leading-tight text-gray-900">
+                                {dayActs[0]?.title || item.activities || `Day ${item.dayNumber}`}
+                              </h3>
+                            );
+                          })()}
                           
                           {/* Description section */}
                           {locationData[index] && locationData[index].extract && (

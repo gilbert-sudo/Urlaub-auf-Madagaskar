@@ -22,6 +22,7 @@ const hotelRoutes = require('./routes/hotels');
 const clientRoutes = require('./routes/clients');
 const driverRoutes = require('./routes/drivers');
 const driverEventRoutes = require('./routes/driverEvents');
+const activityRoutes = require('./routes/activities');
 
 app.use('/api/auth', authRoutes);
 app.use('/api/trips', tripRoutes);
@@ -29,6 +30,7 @@ app.use('/api/hotels', hotelRoutes);
 app.use('/api/clients', clientRoutes);
 app.use('/api/drivers', driverRoutes);
 app.use('/api/driver-events', driverEventRoutes);
+app.use('/api/activities', activityRoutes);
 
 // Health Check
 app.get('/api/health', (req, res) => {

@@ -1,5 +1,6 @@
 import React from 'react';
 import { Calendar, Users, Clock, Plane, MapPin, Navigation } from 'lucide-react';
+import { getTimeSlotConfig } from '../../utils/activityHelpers';
 
 export function DriverItineraryDoc({ data, isEditing }) {
   const docData = data || {
@@ -77,7 +78,41 @@ export function DriverItineraryDoc({ data, isEditing }) {
               <tr key={row.id} className="hover:bg-gray-50/50 transition-colors">
                 <td className="py-3 px-5 text-sm font-black text-gray-400" contentEditable={isEditing} suppressContentEditableWarning>{row.id}</td>
                 <td className="py-3 px-5 text-sm font-bold text-gray-600" contentEditable={isEditing} suppressContentEditableWarning>{row.date}</td>
-                <td className="py-3 px-5 text-sm font-bold" contentEditable={isEditing} suppressContentEditableWarning>{row.activity}</td>
+                <td className="py-3 px-5 text-sm font-bold align-top">
+                  {Array.isArray(row.activityItems) && row.activityItems.length > 0 ? (
+                    <div className="space-y-1.5">
+                      {row.activityItems.map((act, aIdx) => {
+                        const slotCfg = act.timeSlot ? getTimeSlotConfig(act.timeSlot) : null;
+                        return (
+                          <div key={aIdx} className="flex items-start gap-2 leading-snug">
+                            {row.activityItems.length > 1 && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-amber-600 mt-1.5 shrink-0" />
+                            )}
+                            <div className="min-w-0">
+                              <div className="flex items-center flex-wrap gap-1.5">
+                                {slotCfg && (
+                                  <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider ${slotCfg.solidBadge}`}>
+                                    {act.timeSlot}
+                                  </span>
+                                )}
+                                <span contentEditable={isEditing} suppressContentEditableWarning>
+                                  {act.title}
+                                </span>
+                              </div>
+                              {act.notes && (
+                                <p className="text-xs font-medium text-gray-500 mt-0.5" contentEditable={isEditing} suppressContentEditableWarning>
+                                  {act.notes}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <span contentEditable={isEditing} suppressContentEditableWarning>{row.activity}</span>
+                  )}
+                </td>
                 <td className="py-3 px-5 text-sm font-bold text-brand-primary" contentEditable={isEditing} suppressContentEditableWarning>{row.hotel}</td>
                 <td className="py-3 px-5 text-sm font-black text-amber-600" contentEditable={isEditing} suppressContentEditableWarning>{row.driver}</td>
               </tr>

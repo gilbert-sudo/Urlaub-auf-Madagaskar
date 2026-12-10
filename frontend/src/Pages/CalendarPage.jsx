@@ -25,6 +25,7 @@ import { fetchTrips } from '../store/slices/tripsSlice';
 import { fetchAllDriverEvents } from '../store/slices/driverEventsSlice';
 import { fetchDrivers } from '../store/slices/driversSlice';
 import { AgendaModal } from '../Components/AgendaModal';
+import { normalizeDayActivities, getCategoryConfig, getTimeSlotConfig } from '../utils/activityHelpers';
 
 const parseLocalDate = (d) => {
   if (!d) return new Date();
@@ -656,14 +657,33 @@ export function CalendarPage() {
                 </div>
 
                 {/* Activities if available */}
-                {selectedEvent.resource.data?.activities && (
-                  <div className="p-3.5 rounded-2xl bg-slate-50/70 dark:bg-slate-900/30 border border-slate-100 dark:border-slate-800 space-y-1">
-                    <div className="text-[10px] font-bold text-slate-400 uppercase">Day's Activities</div>
-                    <div className="text-xs font-medium text-slate-700 dark:text-slate-300 leading-relaxed">
-                      {selectedEvent.resource.data.activities}
+                {(() => {
+                  const modalActs = normalizeDayActivities(selectedEvent.resource.data);
+                  if (modalActs.length === 0) return null;
+                  return (
+                    <div className="p-3.5 rounded-2xl bg-slate-50/70 dark:bg-slate-900/30 border border-slate-100 dark:border-slate-800 space-y-2">
+                      <div className="text-[10px] font-bold text-slate-400 uppercase">Day's Activities</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {modalActs.map((act, aIdx) => {
+                          const catCfg = getCategoryConfig(act.category, act.title);
+                          const slotCfg = act.timeSlot ? getTimeSlotConfig(act.timeSlot) : null;
+                          return (
+                            <span
+                              key={aIdx}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-stone-900 text-white dark:bg-white dark:text-stone-900 text-[11px] font-bold max-w-full"
+                            >
+                              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${catCfg.dotClass}`} />
+                              {slotCfg && (
+                                <span className="text-[9px] font-black uppercase opacity-80">{act.timeSlot} ·</span>
+                              )}
+                              <span className="truncate">{act.title}</span>
+                            </span>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* Tour Context Card */}
                 <div className="p-3 rounded-2xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/50 dark:border-amber-900/30 flex items-center justify-between text-xs">

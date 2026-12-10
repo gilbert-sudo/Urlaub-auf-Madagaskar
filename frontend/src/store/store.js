@@ -6,6 +6,7 @@ import hotelsReducer from './slices/hotelsSlice';
 import authReducer from './slices/authSlice';
 import itineraryReducer from './slices/itinerarySlice';
 import driverEventsReducer from './slices/driverEventsSlice';
+import activitiesReducer from './slices/activitiesSlice';
 
 // Persistence utilities
 const loadState = () => {
@@ -42,6 +43,7 @@ export const store = configureStore({
     auth: authReducer,
     itinerary: itineraryReducer,
     driverEvents: driverEventsReducer,
+    activities: activitiesReducer,
   },
   preloadedState: persistedState
 });

@@ -32,6 +32,7 @@ import { TourAgendaModal } from '../Components/TourAgendaModal';
 import { DayPicker } from 'react-day-picker';
 import 'react-day-picker/style.css';
 import { resolveStoredHotelPhotoUrl } from '../utils/hotelPhoto';
+import { normalizeDayActivities, getCategoryConfig, getTimeSlotConfig } from '../utils/activityHelpers';
 
 const libraries = ['places'];
 
@@ -170,7 +171,8 @@ export function TripDetailsPage() {
         lat: item.coordinates?.lat,
         lng: item.coordinates?.lng,
         loc: item.locationDetails,
-        act: item.activities
+        act: item.activities,
+        actItems: item.activityItems
       }))
     );
   }, [trip?.itinerary]);
@@ -462,8 +464,9 @@ export function TripDetailsPage() {
         let extract = null;
         let title = day.hotel?.name || null;
 
-        // Clean destination name from activities
-        let cleanDestName = day.activities.split('-').pop().trim();
+        // Clean destination name from activities or locationDetails safely
+        const rawActivityLabel = day.activities || day.locationDetails || day.hotel?.city || day.hotel?.name || 'Madagascar';
+        let cleanDestName = String(rawActivityLabel).split('•')[0].split('-').pop().trim();
         if (cleanDestName.toLowerCase().includes(' in ')) {
            cleanDestName = cleanDestName.split(/ in /i).pop().trim();
         }
@@ -685,8 +688,9 @@ export function TripDetailsPage() {
     price: `${trip.totalPrice} €`,
     itinerary: trip.itinerary?.map(item => ({
       id: item.dayNumber,
-      date: new Date(item.date).toLocaleDateString(),
+      date: item.date ? new Date(item.date).toLocaleDateString() : '',
       activity: item.activities,
+      activityItems: normalizeDayActivities(item),
       hotel: item.hotel?.name || "N/A",
       driver: "Standard Route"
     })) || [],
@@ -703,8 +707,9 @@ export function TripDetailsPage() {
     betreuung: "Deutschsprachige Betreuung",
     itinerary: trip.itinerary?.map(item => ({
       id: item.dayNumber,
-      date: new Date(item.date).toLocaleDateString(),
+      date: item.date ? new Date(item.date).toLocaleDateString() : '',
       activity: item.activities,
+      activityItems: normalizeDayActivities(item),
       hotel: item.hotel?.name || "N/A",
       driver: item.locationDetails || "Standard Route"
     })) || []
@@ -1262,7 +1267,39 @@ export function TripDetailsPage() {
                                         <span className="ml-2 inline-block px-1.5 py-0.5 bg-brand-primary/10 text-brand-primary rounded text-[9px]">D{item.dayNumber}</span>
                                       </div>
                                     </div>
-                                    <h3 className="font-black text-base mb-2 leading-tight text-gray-900">{item.activities}</h3>
+                                    {(() => {
+                                      const dayActs = normalizeDayActivities(item);
+                                      if (dayActs.length > 1) {
+                                        return (
+                                          <div className="space-y-1.5 mb-2.5">
+                                            {dayActs.map((act, aIdx) => {
+                                              const catCfg = getCategoryConfig(act.category, act.title);
+                                              const slotCfg = act.timeSlot ? getTimeSlotConfig(act.timeSlot) : null;
+                                              return (
+                                                <div key={aIdx} className="flex items-start gap-1.5">
+                                                  <span className={`w-2 h-2 rounded-full ${catCfg.dotClass} mt-1.5 shrink-0`} />
+                                                  <div className="min-w-0">
+                                                    <div className="flex items-center flex-wrap gap-1">
+                                                      {slotCfg && (
+                                                        <span className={`px-1.5 py-0.5 rounded-full text-[8px] font-black uppercase ${slotCfg.solidBadge}`}>
+                                                          {act.timeSlot}
+                                                        </span>
+                                                      )}
+                                                      <span className="font-black text-xs text-gray-900 leading-snug">{act.title}</span>
+                                                    </div>
+                                                  </div>
+                                                </div>
+                                              );
+                                            })}
+                                          </div>
+                                        );
+                                      }
+                                      return (
+                                        <h3 className="font-black text-base mb-2 leading-tight text-gray-900">
+                                          {dayActs[0]?.title || item.activities || `Day ${item.dayNumber}`}
+                                        </h3>
+                                      );
+                                    })()}
                                     
                                     {locationData[index] && locationData[index].extract && (
                                       <p className="text-xs text-gray-600 mb-3 line-clamp-3 leading-relaxed">
@@ -1331,7 +1368,41 @@ export function TripDetailsPage() {
                                 <span className="md:hidden ml-2 inline-block px-2 py-0.5 bg-stone-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-full text-[9px] font-bold">D{item.dayNumber}</span>
                               </div>
                             </div>
-                            <h3 className={`font-black text-base md:text-lg mb-2.5 md:mb-3 leading-tight line-clamp-2 ${activeStoryDay === index ? 'text-slate-900 dark:text-white' : 'text-slate-700 dark:text-slate-200'}`}>{item.activities || 'Activities planned for this day'}</h3>
+                            {(() => {
+                              const dayActs = normalizeDayActivities(item);
+                              if (dayActs.length > 1) {
+                                return (
+                                  <div className="flex flex-wrap gap-1.5 mb-2.5 md:mb-3">
+                                    {dayActs.slice(0, 3).map((act, aIdx) => {
+                                      const catCfg = getCategoryConfig(act.category, act.title);
+                                      return (
+                                        <span
+                                          key={aIdx}
+                                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-extrabold max-w-full ${
+                                            activeStoryDay === index
+                                              ? 'bg-stone-900 text-white dark:bg-white dark:text-stone-900'
+                                              : 'bg-stone-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                                          }`}
+                                        >
+                                          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${activeStoryDay === index ? 'bg-brand-accent' : catCfg.dotClass}`} />
+                                          <span className="truncate">{act.title}</span>
+                                        </span>
+                                      );
+                                    })}
+                                    {dayActs.length > 3 && (
+                                      <span className="inline-flex items-center px-2 py-1 rounded-full text-[10px] font-black bg-brand-primary text-white">
+                                        +{dayActs.length - 3}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              }
+                              return (
+                                <h3 className={`font-black text-base md:text-lg mb-2.5 md:mb-3 leading-tight line-clamp-2 ${activeStoryDay === index ? 'text-slate-900 dark:text-white' : 'text-slate-700 dark:text-slate-200'}`}>
+                                  {dayActs[0]?.title || item.activities || 'Activities planned for this day'}
+                                </h3>
+                              );
+                            })()}
                             
                             <div className="flex flex-wrap gap-2">
                               {item.hotel?.name && (

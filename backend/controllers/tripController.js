@@ -60,13 +60,52 @@ const sanitizeTripData = (data) => {
   return sanitized;
 };
 
+const VALID_TIME_SLOTS = new Set(['', 'Morning', 'Afternoon', 'Evening', 'Full Day']);
+
+const sanitizeActivityItems = (items) => {
+  if (!Array.isArray(items)) return undefined;
+  return items
+    .map((entry) => {
+      if (!entry) return null;
+      const title = typeof entry.title === 'string' ? entry.title.trim() : '';
+      if (!title) return null;
+      const cleaned = {
+        title,
+        category: typeof entry.category === 'string' && entry.category.trim() ? entry.category.trim() : 'Excursion',
+        region: typeof entry.region === 'string' ? entry.region.trim() : '',
+        timeSlot: VALID_TIME_SLOTS.has(entry.timeSlot) ? entry.timeSlot : '',
+        notes: typeof entry.notes === 'string' ? entry.notes.trim() : ''
+      };
+      const actId = typeof entry.activity === 'object' && entry.activity?._id
+        ? entry.activity._id
+        : entry.activity;
+      if (actId && /^[a-fA-F0-9]{24}$/.test(String(actId))) {
+        cleaned.activity = actId;
+      }
+      return cleaned;
+    })
+    .filter(Boolean);
+};
+
 const sanitizeItinerary = (itinerary) => {
   if (!Array.isArray(itinerary)) return [];
   return itinerary.map(item => {
     const copy = { ...item };
+    delete copy._id;
     if (!copy.date) delete copy.date;
     if (!copy.hotel) delete copy.hotel;
     if (!copy.driver) delete copy.driver;
+
+    if (Array.isArray(copy.activityItems)) {
+      const cleanedItems = sanitizeActivityItems(copy.activityItems) || [];
+      copy.activityItems = cleanedItems;
+      if (cleanedItems.length > 0) {
+        copy.activities = cleanedItems.map((a) => a.title).join(' • ');
+      } else if (copy.activities === undefined || copy.activities === null) {
+        copy.activities = '';
+      }
+    }
+
     return copy;
   });
 };

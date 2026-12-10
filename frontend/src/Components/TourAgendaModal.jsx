@@ -4,6 +4,7 @@ import { useDispatch, useSelector } from 'react-redux';
 import { updateDriverEvent, deleteDriverEvent, addDriverEvent, fetchDriverEventsByTrip } from '../store/slices/driverEventsSlice';
 import { updateTrip, fetchTripById } from '../store/slices/tripsSlice';
 import { fetchHotels } from '../store/slices/hotelsSlice';
+import { fetchActivities } from '../store/slices/activitiesSlice';
 import { format, differenceInDays, startOfDay, endOfDay, addDays } from 'date-fns';
 import { 
   Users, 
@@ -31,7 +32,9 @@ import { toast } from 'sonner';
 import { AgendaModal } from './AgendaModal';
 import { DriverSelect } from './DriverSelect';
 import { HotelSelect } from './HotelSelect';
+import { ActivityBuilder } from './ActivityBuilder';
 import { formatStopLocation } from '../services/googlePlaces';
+import { normalizeDayActivities } from '../utils/activityHelpers';
 
 const GOOGLE_MAPS_LIBRARIES = ['places'];
 
@@ -104,6 +107,7 @@ export function TourAgendaModal({
       : (state.trips?.items?.find(t => t._id === trip?._id) || trip)
   );
   const activeTrip = reduxTrip || trip;
+  const hotels = useSelector((state) => state.hotels?.items || []);
 
   // Active staged modification on an event (via drag or resize)
   const [modifiedEvent, setModifiedEvent] = useState(null);
@@ -130,6 +134,7 @@ export function TourAgendaModal({
     locationDetails: '',
     hotel: '',
     activities: '',
+    activityItems: [],
     coordinates: null
   });
 
@@ -162,6 +167,7 @@ export function TourAgendaModal({
     locationDetails: '',
     hotel: '',
     activities: '',
+    activityItems: [],
     coordinates: { lat: -18.8792, lng: 47.5079 }
   });
 
@@ -242,10 +248,11 @@ export function TourAgendaModal({
     }
   }, [expandedMapMode]);
 
-  // Load hotels and reset states when opened/closed
+  // Load hotels & activities and reset states when opened/closed
   useEffect(() => {
     if (isOpen) {
       dispatch(fetchHotels());
+      dispatch(fetchActivities());
       setModifiedEvent(null);
       setSelectedEvent(null);
       setIsAssignModalOpen(false);
@@ -308,6 +315,7 @@ export function TourAgendaModal({
     dayNumber: Number(day.dayNumber) || (idx + 1),
     date: formatLocalDate(day.date) || undefined,
     activities: day.activities || '',
+    activityItems: Array.isArray(day.activityItems) ? day.activityItems : normalizeDayActivities(day),
     hotel: (typeof day.hotel === 'object' && day.hotel?._id) ? day.hotel._id : (day.hotel || undefined),
     locationDetails: day.locationDetails || '',
     coordinates: day.coordinates || undefined
@@ -544,6 +552,7 @@ export function TourAgendaModal({
         locationDetails: item.locationDetails || '',
         hotel: (typeof item.hotel === 'object' && item.hotel?._id) ? item.hotel._id : (item.hotel || ''),
         activities: item.activities || '',
+        activityItems: normalizeDayActivities(item),
         coordinates: item.coordinates || null
       });
       return;
@@ -629,6 +638,7 @@ export function TourAgendaModal({
             locationDetails: itineraryForm.locationDetails || '',
             hotel: itineraryForm.hotel || undefined,
             activities: itineraryForm.activities || '',
+            activityItems: itineraryForm.activityItems || [],
             coordinates: itineraryForm.coordinates || item.coordinates || undefined
           };
         }
@@ -809,6 +819,7 @@ export function TourAgendaModal({
       locationDetails: '',
       hotel: '',
       activities: '',
+      activityItems: [],
       coordinates: { lat: -18.8792, lng: 47.5079 }
     });
     setSlotActionModal(null);
@@ -837,6 +848,7 @@ export function TourAgendaModal({
         locationDetails: newStopForm.locationDetails || '',
         hotel: newStopForm.hotel || undefined,
         activities: newStopForm.activities || '',
+        activityItems: newStopForm.activityItems || [],
         coordinates: newStopForm.coordinates || { lat: -18.8792, lng: 47.5079 }
       };
 
@@ -1220,6 +1232,7 @@ export function TourAgendaModal({
       locationDetails: item.locationDetails || '',
       hotel: (typeof item.hotel === 'object' && item.hotel?._id) ? item.hotel._id : (item.hotel || ''),
       activities: item.activities || '',
+      activityItems: normalizeDayActivities(item),
       coordinates: item.coordinates || null
     });
   };
@@ -1775,14 +1788,28 @@ export function TourAgendaModal({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 dark:text-slate-300 mb-1">
+                  <label className="block text-xs font-bold text-gray-700 dark:text-slate-300 mb-1.5">
                     Activities & Highlights
                   </label>
-                  <textarea
-                    value={itineraryForm.activities}
-                    onChange={(e) => setItineraryForm({ ...itineraryForm, activities: e.target.value })}
-                    className="w-full px-3.5 py-2.5 bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl font-semibold text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500 min-h-[90px]"
-                    placeholder="Describe planned visits, logistics or notes for this stop..."
+                  <ActivityBuilder
+                    compact
+                    activityItems={itineraryForm.activityItems}
+                    activitiesText={itineraryForm.activities}
+                    hotelObj={hotels.find((h) => h._id === itineraryForm.hotel) || null}
+                    locationDetails={itineraryForm.locationDetails}
+                    onChange={(nextItems, nextText) =>
+                      setItineraryForm((prev) => ({
+                        ...prev,
+                        activityItems: nextItems,
+                        activities: nextText
+                      }))
+                    }
+                    onApplyCoordinates={(coords, title) => {
+                      setItineraryForm((prev) => ({ ...prev, coordinates: coords }));
+                      toast.success(`Pinned stop location to "${title}"`);
+                    }}
+                    dropdownZIndex="z-[100078]"
+                    modalZIndex="z-[100085]"
                   />
                 </div>
 
@@ -2204,14 +2231,28 @@ export function TourAgendaModal({
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-gray-700 dark:text-slate-300 mb-1">
+                <label className="block text-xs font-bold text-gray-700 dark:text-slate-300 mb-1.5">
                   Activities & Highlights
                 </label>
-                <textarea
-                  value={newStopForm.activities}
-                  onChange={(e) => setNewStopForm({ ...newStopForm, activities: e.target.value })}
-                  className="w-full px-3.5 py-2 bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl font-semibold text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500 min-h-[70px]"
-                  placeholder="Planned visits, transfers, activities..."
+                <ActivityBuilder
+                  compact
+                  activityItems={newStopForm.activityItems}
+                  activitiesText={newStopForm.activities}
+                  hotelObj={hotels.find((h) => h._id === newStopForm.hotel) || null}
+                  locationDetails={newStopForm.locationDetails}
+                  onChange={(nextItems, nextText) =>
+                    setNewStopForm((prev) => ({
+                      ...prev,
+                      activityItems: nextItems,
+                      activities: nextText
+                    }))
+                  }
+                  onApplyCoordinates={(coords, title) => {
+                    setNewStopForm((prev) => ({ ...prev, coordinates: coords }));
+                    toast.success(`Pinned stop location to "${title}"`);
+                  }}
+                  dropdownZIndex="z-[100078]"
+                  modalZIndex="z-[100085]"
                 />
               </div>
 

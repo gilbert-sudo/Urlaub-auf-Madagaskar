@@ -5,9 +5,12 @@ import { toast } from 'sonner';
 import { updateTrip } from '../store/slices/tripsSlice';
 import { setItinerary, addDay, updateDay, removeDay, setActiveDayIndex, resetItinerary } from '../store/slices/itinerarySlice';
 import { fetchHotels } from '../store/slices/hotelsSlice';
+import { fetchActivities } from '../store/slices/activitiesSlice';
 import { formatStopLocation } from '../services/googlePlaces';
+import { normalizeDayActivities, getCategoryConfig } from '../utils/activityHelpers';
 import { DatePicker } from './DatePicker';
 import { HotelSelect } from './HotelSelect';
+import { ActivityBuilder } from './ActivityBuilder';
 import { Button } from './Button';
 import { Plus, Trash2, Save, Map, ChevronRight, MapPin, CalendarDays, Navigation, Maximize2, X, Globe, Search, Bed } from 'lucide-react';
 import { GoogleMap, MarkerF, Autocomplete } from '@react-google-maps/api';
@@ -24,9 +27,10 @@ export function ItineraryManager({ trip }) {
   const sidebarRef = useRef(null);
   const searchBoxRef = useRef(null);
 
-  // Fetch hotels on mount
+  // Fetch hotels and reusable activities library on mount
   useEffect(() => {
     dispatch(fetchHotels());
+    dispatch(fetchActivities());
   }, [dispatch]);
 
   // Lock body scroll when map is expanded
@@ -64,12 +68,13 @@ export function ItineraryManager({ trip }) {
         dayNumber: day.dayNumber,
         date: day.date ? new Date(day.date).toISOString().split('T')[0] : '',
         activities: day.activities || '',
+        activityItems: normalizeDayActivities(day),
         hotel: day.hotel?._id || day.hotel || '',
         locationDetails: day.locationDetails || '',
         coordinates: day.coordinates || { lat: -18.8792, lng: 47.5079 }
       }))));
     } else {
-      dispatch(setItinerary([{ dayNumber: 1, date: '', activities: '', hotel: '', locationDetails: '', coordinates: { lat: -18.8792, lng: 47.5079 } }]));
+      dispatch(setItinerary([{ dayNumber: 1, date: '', activities: '', activityItems: [], hotel: '', locationDetails: '', coordinates: { lat: -18.8792, lng: 47.5079 } }]));
     }
   }, [trip, dispatch]);
 
@@ -106,6 +111,7 @@ export function ItineraryManager({ trip }) {
       dayNumber: itinerary.length + 1, 
       date: '', 
       activities: '', 
+      activityItems: [],
       hotel: '', 
       locationDetails: '', 
       coordinates: { lat: -18.8792, lng: 47.5079 }
@@ -154,6 +160,10 @@ export function ItineraryManager({ trip }) {
 
   const portalTarget = document.getElementById('itinerary-manager-header-portal');
   const activeDay = itinerary[activeDayIndex];
+  const activeHotelObj = activeDay?.hotel
+    ? hotels.find((h) => h._id === (activeDay.hotel?._id || activeDay.hotel)) || (typeof activeDay.hotel === 'object' ? activeDay.hotel : null)
+    : null;
+  const activeDayActivities = normalizeDayActivities(activeDay);
 
   return (
     <div className="animate-in fade-in duration-500 w-full max-w-[1300px] mx-auto">
@@ -182,6 +192,7 @@ export function ItineraryManager({ trip }) {
               <div className="space-y-4 relative z-10">
                 {itinerary.map((day, index) => {
                   const isActive = activeDayIndex === index;
+                  const dayActs = normalizeDayActivities(day);
                   return (
                      <div 
                        key={index} 
@@ -196,16 +207,45 @@ export function ItineraryManager({ trip }) {
                         </div>
                         
                         {/* Timeline Content Card */}
-                        <div className={`flex-1 p-4 rounded-2xl transition-all duration-300 border ${isActive ? 'bg-white border-brand-primary/30 shadow-[0_8px_30px_rgb(0,0,0,0.06)]' : 'bg-transparent border-transparent hover:bg-white hover:border-gray-200/60 hover:shadow-sm'}`}>
+                        <div className={`flex-1 min-w-0 p-4 rounded-2xl transition-all duration-300 border ${isActive ? 'bg-white border-brand-primary/30 shadow-[0_8px_30px_rgb(0,0,0,0.06)]' : 'bg-transparent border-transparent hover:bg-white hover:border-gray-200/60 hover:shadow-sm'}`}>
                            <div className="flex justify-between items-start mb-1.5 gap-2">
                              <span className={`font-black text-sm ${isActive ? 'text-brand-primary' : 'text-gray-700 group-hover:text-gray-900'}`}>Day {day.dayNumber}</span>
                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md whitespace-nowrap ${isActive ? 'bg-brand-primary/10 text-brand-primary' : 'bg-gray-100 text-gray-500'}`}>
                                {day.date ? new Date(day.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric'}) : 'No date'}
                              </span>
                            </div>
-                           <div className={`text-xs font-semibold line-clamp-2 leading-relaxed ${isActive ? 'text-gray-700' : 'text-gray-400'}`}>
-                              {day.activities || 'No activities planned'}
-                           </div>
+
+                           {dayActs.length > 0 ? (
+                             <div className="flex flex-wrap gap-1.5 mt-1.5">
+                               {dayActs.slice(0, 2).map((act, actIdx) => {
+                                 const catCfg = getCategoryConfig(act.category, act.title);
+                                 return (
+                                   <span
+                                     key={`${act.title}-${actIdx}`}
+                                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold max-w-full ${
+                                       isActive
+                                         ? 'bg-stone-900 text-white shadow-2xs'
+                                         : 'bg-gray-100 text-gray-600 group-hover:bg-gray-200/80'
+                                     }`}
+                                   >
+                                     <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${isActive ? 'bg-brand-accent' : catCfg.dotClass}`} />
+                                     <span className="truncate">{act.title}</span>
+                                   </span>
+                                 );
+                               })}
+                               {dayActs.length > 2 && (
+                                 <span className={`inline-flex items-center px-2 py-1 rounded-full text-[10px] font-black ${
+                                   isActive ? 'bg-brand-primary text-white' : 'bg-gray-200 text-gray-600'
+                                 }`}>
+                                   +{dayActs.length - 2}
+                                 </span>
+                               )}
+                             </div>
+                           ) : (
+                             <div className={`text-xs font-semibold leading-relaxed ${isActive ? 'text-gray-400 italic' : 'text-gray-400'}`}>
+                               No activities planned
+                             </div>
+                           )}
                            
                            {/* Hotel/Accommodation indicator */}
                            {(day.hotel?.name || day.hotel) && (
@@ -235,9 +275,9 @@ export function ItineraryManager({ trip }) {
         </div>
 
         {/* Detail View (Active Day Form) */}
-        <div className="flex-1 w-full min-w-0 flex flex-col h-[70dvh] lg:h-[calc(100vh-230px)] min-h-[420px] lg:min-h-[480px] max-h-[820px]">
+        <div className="flex-1 w-full min-w-0 flex flex-col lg:min-h-[600px]">
           {itinerary.length > 0 && activeDay ? (
-            <div key={`detail-${activeDayIndex}`} className="bg-white border border-gray-100 rounded-3xl shadow-sm overflow-hidden animate-in fade-in zoom-in-[0.98] duration-300 flex flex-col h-full">
+            <div key={`detail-${activeDayIndex}`} className="bg-white border border-gray-100 rounded-3xl shadow-sm overflow-hidden animate-in fade-in zoom-in-[0.98] duration-300 flex flex-col">
               
               {/* Detail Header */}
               <div className="px-5 md:px-8 py-5 bg-gradient-to-br from-brand-primary/5 via-transparent to-transparent border-b border-gray-100 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 relative overflow-hidden shrink-0">
@@ -267,8 +307,8 @@ export function ItineraryManager({ trip }) {
               </div>
 
               {/* Detail Form Content */}
-              <div className="p-4 md:p-5 bg-white flex-1 overflow-hidden flex flex-col min-h-0">
-                <div className="flex flex-col gap-4 h-full">
+              <div className="p-4 md:p-6 bg-white flex flex-col">
+                <div className="flex flex-col gap-5">
                   <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 shrink-0">
                     {/* Left Column: Schedule & Routing */}
                     <div className="space-y-3">
@@ -315,18 +355,38 @@ export function ItineraryManager({ trip }) {
                   </div>
 
                   {/* Full Width Column: Activities & Route */}
-                  <div className="space-y-2 flex-1 flex flex-col min-h-0">
-                     <div className="flex items-center gap-2 mb-1 shrink-0">
-                        <div className="w-6 h-6 rounded-lg bg-green-100 text-green-600 flex items-center justify-center"><Map size={14}/></div>
-                        <h4 className="font-extrabold text-sm text-gray-800 uppercase tracking-wider">Activities & Route Location</h4>
+                  <div className="space-y-2.5 flex flex-col">
+                     <div className="flex items-center justify-between gap-2 mb-1 shrink-0">
+                        <div className="flex items-center gap-2">
+                          <div className="w-6 h-6 rounded-lg bg-emerald-700 text-white flex items-center justify-center"><Map size={14}/></div>
+                          <h4 className="font-extrabold text-sm text-gray-800 uppercase tracking-wider">Activities & Route Location</h4>
+                        </div>
+                        {activeDayActivities.length > 0 && (
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-stone-900 text-white">
+                            {activeDayActivities.length} {activeDayActivities.length === 1 ? 'Activity' : 'Activities'}
+                          </span>
+                        )}
                      </div>
                      
-                     <div className="p-3 md:p-4 rounded-[1.25rem] bg-gray-50/50 border border-gray-100 flex-1 flex flex-col xl:flex-row gap-4 min-h-0">
-                        <textarea 
-                          value={activeDay.activities} 
-                          onChange={(e) => handleItineraryChange(activeDayIndex, 'activities', e.target.value)} 
-                          placeholder="e.g. Morning safari, afternoon transfer..." 
-                          className={`${SHARED_INPUT_CLASS} flex-1 resize-none py-3 leading-relaxed bg-white text-sm h-36 xl:h-full w-full xl:w-1/2`}
+                     <div className="p-3.5 md:p-4 rounded-[1.25rem] bg-gray-50/70 border border-gray-100 flex flex-col xl:flex-row xl:items-stretch gap-4">
+                        <ActivityBuilder
+                          activityItems={activeDay.activityItems}
+                          activitiesText={activeDay.activities}
+                          hotelObj={activeHotelObj}
+                          locationDetails={activeDay.locationDetails}
+                          onChange={(nextItems, nextText) => {
+                            dispatch(updateDay({
+                              index: activeDayIndex,
+                              data: {
+                                activityItems: nextItems,
+                                activities: nextText
+                              }
+                            }));
+                          }}
+                          onApplyCoordinates={(coords, title) => {
+                            handleItineraryChange(activeDayIndex, 'coordinates', coords);
+                            toast.success(`Pinned map location to "${title}"`);
+                          }}
                         />
                         {isMapExpanded && <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-md z-[150]" onClick={() => setIsMapExpanded(false)} onWheel={(e) => e.stopPropagation()}></div>}
                         <div 
@@ -334,7 +394,7 @@ export function ItineraryManager({ trip }) {
                           className={
                           isMapExpanded 
                           ? "fixed inset-4 md:inset-8 z-[200] bg-white/95 backdrop-blur-xl border border-white/60 rounded-[2.5rem] p-4 md:p-6 shadow-[0_8px_32px_0_rgba(31,38,135,0.15)] flex flex-col transition-all duration-300" 
-                          : "flex-1 h-44 xl:h-full min-h-[180px] rounded-2xl overflow-hidden border border-gray-200 shadow-inner relative group transition-all duration-300"
+                          : "flex-1 h-56 xl:h-auto min-h-[260px] xl:min-h-[320px] rounded-2xl overflow-hidden border border-gray-200 shadow-inner relative group transition-all duration-300"
                         }>
                           {isMapExpanded && (
                             <div className="flex justify-between items-center mb-4 px-2 shrink-0">
