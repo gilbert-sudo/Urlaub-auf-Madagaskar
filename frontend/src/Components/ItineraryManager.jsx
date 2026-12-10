@@ -1,18 +1,29 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { toast } from 'sonner';
+import { format, startOfDay, endOfDay } from 'date-fns';
 import { updateTrip } from '../store/slices/tripsSlice';
 import { setItinerary, addDay, updateDay, removeDay, setActiveDayIndex, resetItinerary } from '../store/slices/itinerarySlice';
 import { fetchHotels } from '../store/slices/hotelsSlice';
 import { fetchActivities } from '../store/slices/activitiesSlice';
+import { fetchDrivers } from '../store/slices/driversSlice';
+import { fetchDriverEventsByTrip, addDriverEvent, deleteDriverEvent } from '../store/slices/driverEventsSlice';
 import { formatStopLocation } from '../services/googlePlaces';
 import { normalizeDayActivities, getCategoryConfig } from '../utils/activityHelpers';
+import {
+  resolveItineraryDayKey,
+  getScheduledDriversForDay,
+  parseDayKeyToLocalDate
+} from '../utils/driverHelpers';
 import { DatePicker } from './DatePicker';
 import { HotelSelect } from './HotelSelect';
+import { DriverSelect } from './DriverSelect';
+import { DriverAgendaModal } from './DriverAgendaModal';
+import { TourAgendaModal } from './TourAgendaModal';
 import { ActivityBuilder } from './ActivityBuilder';
 import { Button } from './Button';
-import { Plus, Trash2, Save, Map, ChevronRight, MapPin, CalendarDays, Navigation, Maximize2, X, Globe, Search, Bed } from 'lucide-react';
+import { Plus, Trash2, Save, Map, ChevronRight, MapPin, CalendarDays, Navigation, Maximize2, X, Globe, Search, Bed, Car, CalendarCheck, Calendar as CalendarIcon } from 'lucide-react';
 import { GoogleMap, MarkerF, Autocomplete } from '@react-google-maps/api';
 
 const SHARED_INPUT_CLASS = "w-full px-5 py-4 rounded-2xl border-2 border-gray-100 bg-gray-50/50 hover:bg-gray-50 hover:border-gray-200 focus:bg-white focus:border-brand-primary/40 focus:ring-4 focus:ring-brand-primary/10 outline-none transition-all font-semibold text-sm text-gray-800 placeholder:text-gray-400";
@@ -22,16 +33,33 @@ export function ItineraryManager({ trip }) {
   const dispatch = useDispatch();
   const { days: itinerary, activeDayIndex } = useSelector(state => state.itinerary);
   const { items: hotels } = useSelector(state => state.hotels);
+  const drivers = useSelector(state => state.drivers?.items || []);
+  const tripEvents = useSelector(state => state.driverEvents?.tripEvents || []);
   const [isSaving, setIsSaving] = useState(false);
   const [isMapExpanded, setIsMapExpanded] = useState(false);
+  const [agendaDriver, setAgendaDriver] = useState(null);
+  const [isTourAgendaOpen, setIsTourAgendaOpen] = useState(false);
+  const [isQuickAssignOpen, setIsQuickAssignOpen] = useState(false);
+  const [quickAssignForm, setQuickAssignForm] = useState({
+    driverId: '',
+    start: '',
+    end: '',
+    title: '',
+    notes: ''
+  });
+  const [isAssigningDriver, setIsAssigningDriver] = useState(false);
   const sidebarRef = useRef(null);
   const searchBoxRef = useRef(null);
 
-  // Fetch hotels and reusable activities library on mount
+  // Fetch hotels, reusable activities library, drivers, and trip driver events on mount
   useEffect(() => {
     dispatch(fetchHotels());
     dispatch(fetchActivities());
-  }, [dispatch]);
+    dispatch(fetchDrivers());
+    if (trip?._id) {
+      dispatch(fetchDriverEventsByTrip(trip._id));
+    }
+  }, [dispatch, trip?._id]);
 
   // Lock body scroll when map is expanded
   useEffect(() => {
@@ -165,6 +193,77 @@ export function ItineraryManager({ trip }) {
     : null;
   const activeDayActivities = normalizeDayActivities(activeDay);
 
+  const activeDayKey = useMemo(() => {
+    if (!activeDay) return '';
+    return resolveItineraryDayKey(activeDay, activeDayIndex ?? 0, trip?.startDate);
+  }, [activeDay, activeDayIndex, trip?.startDate]);
+
+  const activeDayDrivers = useMemo(() => {
+    return getScheduledDriversForDay(activeDayKey, tripEvents, drivers);
+  }, [activeDayKey, tripEvents, drivers]);
+
+  const openQuickAssignForActiveDay = () => {
+    const defaultDate = activeDayKey || (trip?.startDate ? new Date(trip.startDate).toISOString().split('T')[0] : new Date().toISOString().split('T')[0]);
+    setQuickAssignForm({
+      driverId: '',
+      start: defaultDate,
+      end: defaultDate,
+      title: trip?.title ? `${trip.title} • Day ${activeDay?.dayNumber || (activeDayIndex + 1)}` : 'Tour Assignment',
+      notes: ''
+    });
+    setIsQuickAssignOpen(true);
+  };
+
+  const handleQuickAssignSubmit = async (e) => {
+    e.preventDefault();
+    if (!quickAssignForm.driverId) {
+      toast.error('Please select a driver');
+      return;
+    }
+    if (!quickAssignForm.start || !quickAssignForm.end) {
+      toast.error('Please select valid start and end dates');
+      return;
+    }
+    setIsAssigningDriver(true);
+    try {
+      const startDateObj = parseDayKeyToLocalDate(quickAssignForm.start);
+      const endDateObj = parseDayKeyToLocalDate(quickAssignForm.end, true);
+      await dispatch(addDriverEvent({
+        driverId: quickAssignForm.driverId,
+        title: quickAssignForm.title?.trim() || `${trip?.title || 'Tour'} Assignment`,
+        start: startDateObj ? startOfDay(startDateObj).toISOString() : new Date(quickAssignForm.start).toISOString(),
+        end: endDateObj ? endOfDay(endDateObj).toISOString() : new Date(quickAssignForm.end).toISOString(),
+        type: 'tour',
+        tripId: trip?._id,
+        notes: quickAssignForm.notes || '',
+        allDay: true
+      })).unwrap();
+
+      toast.success('Driver schedule linked to itinerary!');
+      setIsQuickAssignOpen(false);
+      if (trip?._id) {
+        dispatch(fetchDriverEventsByTrip(trip._id));
+      }
+    } catch (err) {
+      toast.error('Failed to assign driver: ' + (err?.message || ''));
+    } finally {
+      setIsAssigningDriver(false);
+    }
+  };
+
+  const handleRemoveDriverShift = async (eventId) => {
+    if (!window.confirm('Remove this driver shift from the trip schedule?')) return;
+    try {
+      await dispatch(deleteDriverEvent(eventId)).unwrap();
+      toast.success('Driver shift removed');
+      if (trip?._id) {
+        dispatch(fetchDriverEventsByTrip(trip._id));
+      }
+    } catch (err) {
+      toast.error('Failed to remove driver shift');
+    }
+  };
+
   return (
     <div className="animate-in fade-in duration-500 w-full max-w-[1300px] mx-auto">
       {portalTarget ? createPortal(headerContent, portalTarget) : headerContent}
@@ -193,6 +292,8 @@ export function ItineraryManager({ trip }) {
                 {itinerary.map((day, index) => {
                   const isActive = activeDayIndex === index;
                   const dayActs = normalizeDayActivities(day);
+                  const dayKey = resolveItineraryDayKey(day, index, trip?.startDate);
+                  const dayDrivers = getScheduledDriversForDay(dayKey, tripEvents, drivers);
                   return (
                      <div 
                        key={index} 
@@ -254,6 +355,33 @@ export function ItineraryManager({ trip }) {
                                 <span className="line-clamp-1 truncate">{hotels.find(h => h._id === (day.hotel?._id || day.hotel))?.name || day.hotel?.name || (typeof day.hotel === 'string' && day.hotel.length === 24 ? 'Hotel Selected' : day.hotel)}</span>
                              </div>
                            )}
+
+                           {/* Linked Driver Schedule Pills */}
+                           <div className="mt-2 flex flex-wrap gap-1">
+                             {dayDrivers.length > 0 ? (
+                               dayDrivers.map((match) => {
+                                 const TypeIcon = match.typeConfig.icon;
+                                 return (
+                                   <span
+                                     key={match.event._id}
+                                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[9px] font-black max-w-full ${match.typeConfig.solidBadgeClass}`}
+                                     title={`${match.driver.name} (${match.typeConfig.label})`}
+                                   >
+                                     <TypeIcon size={9} className="shrink-0" />
+                                     <span className="truncate">{match.driver.name}</span>
+                                     {match.driverType !== 'Normal' &&
+                                       (match.driver.name || '').trim().toLowerCase() !== match.typeConfig.shortLabel.toLowerCase() && (
+                                       <span className="opacity-80 shrink-0">• {match.typeConfig.shortLabel}</span>
+                                     )}
+                                   </span>
+                                 );
+                               })
+                             ) : dayKey ? (
+                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[9px] font-bold bg-gray-100 text-gray-400">
+                                 <Car size={9} /> No driver
+                               </span>
+                             ) : null}
+                           </div>
                         </div>
                      </div>
                   )
@@ -335,20 +463,132 @@ export function ItineraryManager({ trip }) {
                        </div>
                     </div>
 
-                    {/* Right Column: Logistics */}
+                    {/* Right Column: Logistics & Linked Driver Schedule */}
                     <div className="space-y-3">
-                       <div className="flex items-center gap-2 mb-1">
-                          <div className="w-6 h-6 rounded-lg bg-blue-100 text-blue-600 flex items-center justify-center"><MapPin size={14}/></div>
-                          <h4 className="font-extrabold text-sm text-gray-800 uppercase tracking-wider">Accommodations & Guide</h4>
+                       <div className="flex items-center justify-between gap-2 mb-1">
+                          <div className="flex items-center gap-2">
+                            <div className="w-6 h-6 rounded-lg bg-blue-600 text-white flex items-center justify-center"><MapPin size={14}/></div>
+                            <h4 className="font-extrabold text-sm text-gray-800 uppercase tracking-wider">Accommodations & Guide</h4>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setIsTourAgendaOpen(true)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900 hover:bg-brand-primary text-white text-[10px] font-black uppercase tracking-wider transition-colors whitespace-nowrap shrink-0"
+                            title="Open full Tour Agenda to manage driver schedules"
+                          >
+                            <CalendarCheck size={11} className="shrink-0" /> Tour Agenda
+                          </button>
                        </div>
                        
-                       <div className="space-y-4 p-4 rounded-[1.25rem] bg-gray-50/50 border border-gray-100 h-full">
+                       <div className="space-y-3.5 p-4 rounded-[1.25rem] bg-gray-50/50 border border-gray-100 h-full flex flex-col justify-between">
                           <div className="bg-white p-1.5 rounded-xl shadow-sm border border-gray-100">
                             <HotelSelect
                               label="Accommodation"
                               value={activeDay.hotel} 
                               onChange={(hotelId, hotelObj) => handleHotelChange(hotelId, hotelObj)} 
                             />
+                          </div>
+
+                          {/* Live Linked Driver Schedule for Active Day */}
+                          <div className="bg-white p-3.5 rounded-2xl shadow-sm border border-gray-100 space-y-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-extrabold text-gray-500 uppercase tracking-wider flex items-center gap-1.5">
+                                <Car size={13} className="text-brand-primary" />
+                                Scheduled Driver(s)
+                                {activeDayKey && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-slate-900 text-white text-[9px] font-black">
+                                    {activeDayDrivers.length}
+                                  </span>
+                                )}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={openQuickAssignForActiveDay}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-brand-primary hover:bg-brand-secondary text-white text-[10px] font-black transition-colors"
+                              >
+                                <Plus size={11} strokeWidth={3} /> Assign Driver
+                              </button>
+                            </div>
+
+                            {!activeDayKey ? (
+                              <p className="text-xs text-gray-400 italic py-1">
+                                Set a date on the left to automatically link scheduled drivers for Day {activeDay.dayNumber}.
+                              </p>
+                            ) : activeDayDrivers.length > 0 ? (
+                              <div className="space-y-2">
+                                {activeDayDrivers.map((match) => {
+                                  const TypeIcon = match.typeConfig.icon;
+                                  const sDate = parseDayKeyToLocalDate(match.startKey);
+                                  const eDate = parseDayKeyToLocalDate(match.endKey);
+                                  return (
+                                    <div
+                                      key={match.event._id}
+                                      className="p-2.5 rounded-xl bg-gray-50 border border-gray-100 flex items-center justify-between gap-2"
+                                    >
+                                      <div className="flex items-center gap-2.5 min-w-0">
+                                        <div className={`w-8 h-8 rounded-xl overflow-hidden flex items-center justify-center shrink-0 font-black text-xs ${match.typeConfig.solidBadgeClass}`}>
+                                          {match.driver.avatar ? (
+                                            <img src={match.driver.avatar} alt={match.driver.name} className="w-full h-full object-cover" />
+                                          ) : (
+                                            <TypeIcon size={14} />
+                                          )}
+                                        </div>
+                                        <div className="min-w-0">
+                                          <div className="flex items-center gap-1.5 flex-wrap">
+                                            <span className="font-black text-xs text-gray-900 truncate">
+                                              {match.driver.name}
+                                            </span>
+                                            <span className={`px-1.5 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider shrink-0 ${match.typeConfig.solidBadgeClass}`}>
+                                              {match.typeConfig.label}
+                                            </span>
+                                          </div>
+                                          <div className="text-[10px] font-semibold text-gray-500 truncate mt-0.5">
+                                            {sDate && eDate
+                                              ? (match.startKey === match.endKey
+                                                ? format(sDate, 'MMM d, yyyy')
+                                                : `${format(sDate, 'MMM d')} – ${format(eDate, 'MMM d, yyyy')}`)
+                                              : 'Scheduled'}
+                                            {match.driver.vehicleType ? ` • ${match.driver.vehicleType}` : ''}
+                                          </div>
+                                        </div>
+                                      </div>
+
+                                      <div className="flex items-center gap-1 shrink-0">
+                                        <button
+                                          type="button"
+                                          onClick={() => setAgendaDriver(match.driver)}
+                                          className="px-2.5 py-1 rounded-full bg-slate-900 hover:bg-brand-primary text-white text-[10px] font-bold flex items-center gap-1 transition-colors"
+                                          title={`Open ${match.driver.name}'s Agenda`}
+                                        >
+                                          <CalendarIcon size={10} /> Agenda
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRemoveDriverShift(match.event._id)}
+                                          className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-full transition-colors"
+                                          title="Remove driver shift"
+                                        >
+                                          <Trash2 size={12} />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <div className="p-3 rounded-xl bg-gray-50 border border-dashed border-gray-200 flex items-center justify-between gap-2">
+                                <span className="text-xs font-semibold text-gray-500">
+                                  No driver scheduled for Day {activeDay.dayNumber}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={openQuickAssignForActiveDay}
+                                  className="text-xs font-black text-brand-primary hover:underline shrink-0"
+                                >
+                                  + Schedule now
+                                </button>
+                              </div>
+                            )}
                           </div>
                        </div>
                     </div>
@@ -489,6 +729,143 @@ export function ItineraryManager({ trip }) {
           )}
         </div>
       </div>
+
+      {/* Quick Assign Driver Modal (Links directly to DriverEvent schedule) */}
+      {isQuickAssignOpen && createPortal(
+        <div
+          className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-[100020] flex items-center justify-center p-4"
+          onClick={() => setIsQuickAssignOpen(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 rounded-[2rem] p-6 md:p-7 max-w-md w-full shadow-2xl border border-slate-200/80 dark:border-slate-800 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-black text-slate-900 dark:text-white flex items-center gap-2">
+                <Car size={20} className="text-brand-primary" /> Schedule Driver for Itinerary
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsQuickAssignOpen(false)}
+                className="p-1.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-white"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={handleQuickAssignSubmit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                  Select Driver *
+                </label>
+                <DriverSelect
+                  value={quickAssignForm.driverId}
+                  onChange={(id) => setQuickAssignForm(prev => ({ ...prev, driverId: id }))}
+                  label=""
+                  modalZIndex="z-[100080]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-black uppercase tracking-wider text-slate-500 mb-1">
+                  Assignment Title
+                </label>
+                <input
+                  type="text"
+                  value={quickAssignForm.title}
+                  onChange={(e) => setQuickAssignForm(prev => ({ ...prev, title: e.target.value }))}
+                  className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-800 dark:text-white outline-none focus:border-brand-primary"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-black uppercase tracking-wider text-slate-500 mb-1">
+                    Start Date *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={quickAssignForm.start}
+                    onChange={(e) => setQuickAssignForm(prev => ({ ...prev, start: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-white outline-none focus:border-brand-primary"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-black uppercase tracking-wider text-slate-500 mb-1">
+                    End Date *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={quickAssignForm.end}
+                    onChange={(e) => setQuickAssignForm(prev => ({ ...prev, end: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-white outline-none focus:border-brand-primary"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-black uppercase tracking-wider text-slate-500 mb-1">
+                  Notes
+                </label>
+                <textarea
+                  rows="2"
+                  value={quickAssignForm.notes}
+                  onChange={(e) => setQuickAssignForm(prev => ({ ...prev, notes: e.target.value }))}
+                  placeholder="Pickup time, airport transfer details, hotel notes..."
+                  className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-white outline-none focus:border-brand-primary resize-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsQuickAssignOpen(false)}
+                  className="px-4 py-2.5 rounded-full text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isAssigningDriver || !quickAssignForm.driverId}
+                  className="px-6 py-2.5 rounded-full text-xs font-black text-white bg-brand-primary hover:bg-brand-secondary disabled:opacity-50 shadow-md transition-all"
+                >
+                  {isAssigningDriver ? 'Scheduling...' : 'Save Driver Schedule'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* Individual Driver Agenda Modal */}
+      <DriverAgendaModal
+        isOpen={!!agendaDriver}
+        onClose={() => {
+          setAgendaDriver(null);
+          if (trip?._id) dispatch(fetchDriverEventsByTrip(trip._id));
+        }}
+        driver={agendaDriver}
+        defaultTripId={trip?._id}
+      />
+
+      {/* Full Tour Agenda Modal */}
+      <TourAgendaModal
+        isOpen={isTourAgendaOpen}
+        onClose={() => {
+          setIsTourAgendaOpen(false);
+          if (trip?._id) dispatch(fetchDriverEventsByTrip(trip._id));
+        }}
+        trip={trip}
+        tripEvents={tripEvents}
+        drivers={drivers}
+        onOpenDriverAgenda={(driverObj) => {
+          setIsTourAgendaOpen(false);
+          setAgendaDriver(driverObj);
+        }}
+      />
     </div>
   );
 }

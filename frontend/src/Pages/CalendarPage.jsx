@@ -19,13 +19,26 @@ import {
   Users,
   Building2,
   Star,
-  Compass
+  Compass,
+  ArrowLeftRight,
+  ListFilter
 } from 'lucide-react';
 import { fetchTrips } from '../store/slices/tripsSlice';
 import { fetchAllDriverEvents } from '../store/slices/driverEventsSlice';
 import { fetchDrivers } from '../store/slices/driversSlice';
 import { AgendaModal } from '../Components/AgendaModal';
+import { DriverAgendaModal } from '../Components/DriverAgendaModal';
+import { TransferDriversListPanel } from '../Components/TransferDriversListPanel';
 import { normalizeDayActivities, getCategoryConfig, getTimeSlotConfig } from '../utils/activityHelpers';
+import {
+  getDriverType,
+  getDriverTypeConfig,
+  isTransferDriver,
+  resolveDriverObject,
+  toCalendarDayKey,
+  parseDayKeyToLocalDate,
+  getScheduledDriversForDay
+} from '../utils/driverHelpers';
 
 const parseLocalDate = (d) => {
   if (!d) return new Date();
@@ -98,7 +111,10 @@ export function CalendarPage() {
   const driverEvents = useSelector((state) => state.driverEvents?.events || EMPTY_ARRAY);
   const drivers = useSelector((state) => state.drivers.items || EMPTY_ARRAY);
 
-  const [filter, setFilter] = useState('all'); // 'all', 'trips', 'stops', 'driver_events'
+  const [filter, setFilter] = useState('all'); // 'all', 'trips', 'stops', 'driver_events', 'transfers'
+  const [showTransferList, setShowTransferList] = useState(false);
+  const [selectedTransferDriverId, setSelectedTransferDriverId] = useState(null);
+  const [agendaDriverModal, setAgendaDriverModal] = useState(null);
   const [currentView, setCurrentView] = useState('year');
   const [currentDate, setCurrentDate] = useState(new Date());
   const [selectedEvent, setSelectedEvent] = useState(null);
@@ -172,6 +188,61 @@ export function CalendarPage() {
   const stopsCount = stopEvents.length;
   const driverEventsCount = driverEvents.length;
 
+  const transferDriverEvents = useMemo(() => {
+    return driverEvents.filter((ev) => {
+      const driverObj = resolveDriverObject(ev.driverId, drivers);
+      return isTransferDriver(driverObj);
+    });
+  }, [driverEvents, drivers]);
+
+  const transferEventsCount = transferDriverEvents.length;
+
+  // Map a raw DriverEvent into a calendar event object
+  const mapDriverEventToCalendarEvent = useCallback((event) => {
+    const driverObj = resolveDriverObject(event.driverId, drivers);
+    const driverName = driverObj?.name || 'Unknown Driver';
+    const driverType = getDriverType(driverObj);
+    const typeCfg = getDriverTypeConfig(driverType);
+    const TypeIcon = typeCfg.icon;
+
+    const driverIdStr = driverObj?._id || (typeof event.driverId === 'string' ? event.driverId : 'default');
+    const color = driverType === 'Transfer'
+      ? typeCfg.calendarBg
+      : driverType === 'Hotelbetreuung'
+      ? typeCfg.calendarBg
+      : getDriverColor(driverIdStr);
+
+    const startKey = toCalendarDayKey(event.start);
+    const endKey = toCalendarDayKey(event.end || event.start) || startKey;
+    const sDate = parseDayKeyToLocalDate(startKey) || parseLocalDate(event.start);
+    const eDate = parseDayKeyToLocalDate(endKey, true) || parseLocalDateEndOfDay(event.end);
+    const duration = Math.max(1, differenceInDays(eDate, sDate) + 1);
+
+    return {
+      id: event._id,
+      _id: event._id,
+      title: `${driverName}: ${event.title}`,
+      displayTitle: driverType === 'Transfer' ? `[Transfer] ${driverName}: ${event.title}` : `${driverName}: ${event.title}`,
+      start: sDate,
+      end: eDate,
+      allDay: event.allDay ?? true,
+      icon: <TypeIcon size={12} className="shrink-0" />,
+      isReadOnly: true,
+      priority: driverType === 'Transfer' ? 60 : 50,
+      color,
+      driverType,
+      resource: {
+        type: 'driver_event',
+        data: event,
+        driverName,
+        driver: driverObj,
+        driverType,
+        typeConfig: typeCfg,
+        duration
+      }
+    };
+  }, [drivers]);
+
   const events = useMemo(() => {
     let allEvents = [];
 
@@ -205,52 +276,17 @@ export function CalendarPage() {
       allEvents = [...allEvents, ...tripEvents];
     }
 
-    // 2. Driver Assignments
-    if (filter === 'all' || filter === 'driver_events') {
-      const dEvents = driverEvents.map(event => {
-        let driverName = 'Unknown Driver';
-        let driverObj = null;
+    // 2. Driver Assignments (all or transfer-only)
+    if (filter === 'all' || filter === 'driver_events' || filter === 'transfers') {
+      const sourceList = filter === 'transfers' ? transferDriverEvents : driverEvents;
+      const filteredSource = (filter === 'transfers' && selectedTransferDriverId)
+        ? sourceList.filter((ev) => {
+            const dId = typeof ev.driverId === 'object' ? ev.driverId?._id : ev.driverId;
+            return String(dId) === String(selectedTransferDriverId);
+          })
+        : sourceList;
 
-        if (event.driverId) {
-          if (typeof event.driverId === 'object') {
-            driverName = event.driverId.name || 'Unknown Driver';
-            driverObj = event.driverId;
-          } else {
-            const driver = drivers.find(d => d._id === event.driverId);
-            if (driver) {
-              driverName = driver.name;
-              driverObj = driver;
-            }
-          }
-        }
-
-        const driverIdStr = driverObj?._id || (typeof event.driverId === 'string' ? event.driverId : 'default');
-        const color = getDriverColor(driverIdStr);
-        const sDate = parseLocalDate(event.start);
-        const eDate = parseLocalDateEndOfDay(event.end);
-        const duration = Math.max(1, differenceInDays(eDate, sDate) + 1);
-
-        return {
-          id: event._id,
-          _id: event._id,
-          title: `${driverName}: ${event.title}`,
-          displayTitle: `${driverName}: ${event.title}`,
-          start: sDate,
-          end: eDate,
-          allDay: event.allDay ?? true,
-          icon: <Car size={12} className="shrink-0" />,
-          isReadOnly: true,
-          priority: 50, // Middle row priority
-          color,
-          resource: {
-            type: 'driver_event',
-            data: event,
-            driverName,
-            driver: driverObj,
-            duration
-          }
-        };
-      });
+      const dEvents = filteredSource.map(mapDriverEventToCalendarEvent);
       allEvents = [...allEvents, ...dEvents];
     }
 
@@ -260,7 +296,7 @@ export function CalendarPage() {
     }
 
     return allEvents;
-  }, [scheduledTrips, stopEvents, driverEvents, drivers, filter]);
+  }, [scheduledTrips, stopEvents, driverEvents, transferDriverEvents, selectedTransferDriverId, filter, mapDriverEventToCalendarEvent]);
 
   // Event styling rules matching TripAgendaModal & Klaus design system
   const eventStyleGetter = useCallback((event) => {
@@ -284,22 +320,25 @@ export function CalendarPage() {
       };
     }
 
-    // 2. Driver Shifts: Translucent tinted pill
+    // 2. Driver Shifts: Solid contrasting blocks (distinct shape for Transfer vs Normal/Hotelbetreuung)
     if (event.resource?.type === 'driver_event') {
       const color = event.color || '#2563eb';
+      const isTransfer = event.driverType === 'Transfer';
       return {
         style: {
-          backgroundColor: `${color}1a`,
-          borderRadius: '9999px',
-          opacity: 0.95,
-          color: color,
+          backgroundColor: color,
+          borderRadius: isTransfer ? '6px' : '9999px',
+          opacity: 0.96,
+          color: '#ffffff',
           fontWeight: '800',
-          border: `1.5px solid ${color}66`,
-          boxShadow: '0 1px 3px rgba(0, 0, 0, 0.05)',
+          border: 'none',
+          boxShadow: isTransfer
+            ? '0 2px 8px rgba(2, 132, 199, 0.35)'
+            : '0 1px 4px rgba(0, 0, 0, 0.14)',
           display: 'block',
           boxSizing: 'border-box',
           cursor: 'pointer',
-          zIndex: 10
+          zIndex: isTransfer ? 14 : 10
         }
       };
     }
@@ -416,8 +455,8 @@ export function CalendarPage() {
           onClick={() => setFilter('driver_events')}
           className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
             filter === 'driver_events'
-              ? 'bg-blue-600 text-white shadow-xs'
-              : 'text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-white'
+              ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-xs'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
           }`}
           title="Filter only driver schedules"
         >
@@ -425,10 +464,44 @@ export function CalendarPage() {
           <span>Drivers</span>
           <span className="opacity-75 text-[11px]">({driverEventsCount})</span>
         </button>
+        <button
+          onClick={() => {
+            setFilter('transfers');
+            setShowTransferList(true);
+          }}
+          className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+            filter === 'transfers'
+              ? 'bg-sky-600 text-white shadow-xs'
+              : 'text-slate-600 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-400'
+          }`}
+          title="Show only Transfer driver schedules"
+        >
+          <ArrowLeftRight size={13} />
+          <span>Transfers</span>
+          <span className="opacity-85 text-[11px]">({transferEventsCount})</span>
+        </button>
       </div>
 
+      {/* Dedicated Transfer-Only List Panel Toggle */}
+      <button
+        type="button"
+        onClick={() => setShowTransferList((prev) => !prev)}
+        className={`px-3.5 py-1.5 rounded-full text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer shadow-xs ${
+          showTransferList
+            ? 'bg-sky-600 text-white shadow-sky-600/25'
+            : 'bg-slate-900 text-white dark:bg-slate-700 hover:bg-sky-600'
+        }`}
+        title="Toggle Transfer-Only Drivers List Panel"
+      >
+        <ListFilter size={13} />
+        <span>Transfer List</span>
+        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-white text-sky-700">
+          {transferEventsCount}
+        </span>
+      </button>
+
       {/* Legend Indicators */}
-      <div className="hidden xl:flex items-center gap-3 text-xs font-bold pl-2 border-l border-slate-200 dark:border-slate-700">
+      <div className="hidden 2xl:flex items-center gap-3 text-xs font-bold pl-2 border-l border-slate-200 dark:border-slate-700">
         <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
           <span className="w-2.5 h-2.5 rounded-full bg-brand-primary shrink-0 shadow-xs"></span>
           <span>Tours</span>
@@ -438,12 +511,43 @@ export function CalendarPage() {
           <span>Stops</span>
         </div>
         <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
-          <span className="w-2.5 h-2.5 rounded-full bg-blue-500 shrink-0 shadow-xs"></span>
+          <span className="w-2.5 h-2.5 rounded-sm bg-sky-600 shrink-0 shadow-xs"></span>
+          <span>Transfers</span>
+        </div>
+        <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+          <span className="w-2.5 h-2.5 rounded-full bg-blue-600 shrink-0 shadow-xs"></span>
           <span>Drivers</span>
         </div>
       </div>
     </div>
   );
+
+  // Transfer-Only List Sidebar UI
+  const transferSidebarContent = showTransferList ? (
+    <TransferDriversListPanel
+      drivers={drivers}
+      events={driverEvents}
+      trips={trips}
+      selectedDriverId={selectedTransferDriverId}
+      onSelectDriverFilter={(driverId) => {
+        setSelectedTransferDriverId(driverId);
+        if (driverId) setFilter('transfers');
+      }}
+      onSelectEvent={(rawEv, item) => {
+        if (item?.startDate) {
+          setCurrentDate(item.startDate);
+        }
+        setSelectedEvent(mapDriverEventToCalendarEvent(rawEv));
+      }}
+      onOpenDriverAgenda={(driverObj) => setAgendaDriverModal(driverObj)}
+      onClose={() => {
+        setShowTransferList(false);
+        setSelectedTransferDriverId(null);
+      }}
+      contextLabel="Master Schedule"
+      emptyEventsMessage="No Transfer driver assignments scheduled yet."
+    />
+  ) : null;
 
   return (
     <div className="h-[calc(100vh-100px)] min-h-[500px] lg:min-h-[540px] flex flex-col pb-2 relative">
@@ -463,6 +567,7 @@ export function CalendarPage() {
         availableViews={CALENDAR_VIEWS}
         defaultView="year"
         headerActions={headerActions}
+        sidebarContent={transferSidebarContent}
       />
 
       {/* Schedule Details Inspection Modal */}
@@ -685,6 +790,58 @@ export function CalendarPage() {
                   );
                 })()}
 
+                {/* Linked Scheduled Driver(s) for This Itinerary Stop Day */}
+                {(() => {
+                  const stopTripId = selectedEvent.resource.trip?._id;
+                  const stopDayKey = toCalendarDayKey(selectedEvent.start);
+                  const tripSpecificEvents = driverEvents.filter((ev) => {
+                    const evTripId = typeof ev.tripId === 'object' ? ev.tripId?._id : ev.tripId;
+                    return stopTripId && evTripId && String(evTripId) === String(stopTripId);
+                  });
+                  const dayDrivers = getScheduledDriversForDay(stopDayKey, tripSpecificEvents, drivers);
+
+                  return (
+                    <div className="p-3.5 rounded-2xl bg-slate-50/70 dark:bg-slate-900/30 border border-slate-100 dark:border-slate-800 space-y-2">
+                      <div className="text-[10px] font-bold text-slate-400 uppercase flex items-center gap-1.5">
+                        <Car size={12} className="text-brand-primary" />
+                        <span>Scheduled Driver(s) on Day {selectedEvent.resource.dayNumber}</span>
+                      </div>
+                      {dayDrivers.length > 0 ? (
+                        <div className="space-y-1.5">
+                          {dayDrivers.map((match) => {
+                            const TypeIcon = match.typeConfig.icon;
+                            return (
+                              <div
+                                key={match.event._id}
+                                className="flex items-center justify-between gap-2 p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className={`px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider inline-flex items-center gap-1 shrink-0 ${match.typeConfig.solidBadgeClass}`}>
+                                    <TypeIcon size={9} />
+                                    {match.typeConfig.shortLabel}
+                                  </span>
+                                  <span className="text-xs font-black text-slate-800 dark:text-slate-100 truncate">
+                                    {match.driver.name}
+                                  </span>
+                                </div>
+                                {match.driver.vehicleType && (
+                                  <span className="text-[10px] font-semibold text-slate-400 truncate shrink-0">
+                                    {match.driver.vehicleType}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <p className="text-xs italic text-slate-400">
+                          No driver shift scheduled for this stop date yet.
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {/* Tour Context Card */}
                 <div className="p-3 rounded-2xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/50 dark:border-amber-900/30 flex items-center justify-between text-xs">
                   <div>
@@ -704,13 +861,25 @@ export function CalendarPage() {
             {selectedEvent.resource?.type === 'driver_event' && (
               <div className="space-y-3">
                 <div className="p-3.5 rounded-2xl bg-slate-50/70 dark:bg-slate-900/30 border border-slate-100 dark:border-slate-800 space-y-2">
-                  <div className="flex items-center gap-2 text-xs font-bold text-slate-500 dark:text-slate-400">
-                    <User size={14} className="text-blue-500" />
-                    <span>Driver Profile</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-bold text-slate-500 dark:text-slate-400">
+                      <User size={14} className="text-blue-500" />
+                      <span>Driver Profile</span>
+                    </div>
+                    {selectedEvent.resource.typeConfig && (
+                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider ${selectedEvent.resource.typeConfig.solidBadgeClass}`}>
+                        {selectedEvent.resource.typeConfig.label}
+                      </span>
+                    )}
                   </div>
                   <div className="pl-5 text-sm font-black text-slate-800 dark:text-slate-200">
                     {selectedEvent.resource.driverName}
                   </div>
+                  {selectedEvent.resource.driver?.vehicleType && (
+                    <div className="pl-5 text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1 font-medium">
+                      <Car size={12} /> {selectedEvent.resource.driver.vehicleType}
+                    </div>
+                  )}
                   {selectedEvent.resource.driver?.phone && (
                     <div className="pl-5 text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1 font-medium">
                       <Phone size={12} /> {selectedEvent.resource.driver.phone}
@@ -721,10 +890,16 @@ export function CalendarPage() {
                 <div className="p-3.5 rounded-2xl bg-slate-50/70 dark:bg-slate-900/30 border border-slate-100 dark:border-slate-800 space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[10px] font-bold text-slate-400 uppercase">Assignment Type</span>
-                    <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-slate-200/70 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
+                    <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-slate-900 text-white dark:bg-slate-700">
                       {selectedEvent.resource.data.type || 'Personal'}
                     </span>
                   </div>
+                  {selectedEvent.resource.data.tripId?.title && (
+                    <div className="pt-1.5 text-xs text-slate-700 dark:text-slate-200 font-bold">
+                      <span className="text-slate-400 font-semibold">Linked Tour: </span>
+                      {selectedEvent.resource.data.tripId.title}
+                    </div>
+                  )}
                   {selectedEvent.resource.data.notes && (
                     <div className="pt-2 text-xs text-slate-600 dark:text-slate-300">
                       <span className="font-bold text-slate-500 dark:text-slate-400">Notes: </span>
@@ -762,16 +937,34 @@ export function CalendarPage() {
                   <ExternalLink size={13} />
                 </button>
               ) : selectedEvent.resource?.type === 'driver_event' ? (
-                <button
-                  onClick={() => {
-                    setSelectedEvent(null);
-                    navigate('/drivers');
-                  }}
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-full text-xs font-black uppercase tracking-wider shadow-xs transition-all flex items-center gap-1.5 hover:-translate-y-0.5 cursor-pointer"
-                >
-                  <span>View Drivers</span>
-                  <ExternalLink size={13} />
-                </button>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {(selectedEvent.resource.data.tripId?._id || selectedEvent.resource.data.tripId) && (
+                    <button
+                      onClick={() => {
+                        const tid = selectedEvent.resource.data.tripId?._id || selectedEvent.resource.data.tripId;
+                        setSelectedEvent(null);
+                        navigate(`/trips/${tid}`);
+                      }}
+                      className="px-4 py-2 bg-brand-primary hover:bg-brand-secondary text-white rounded-full text-xs font-black uppercase tracking-wider shadow-xs transition-all flex items-center gap-1.5 hover:-translate-y-0.5 cursor-pointer"
+                    >
+                      <span>Open Tour</span>
+                      <ExternalLink size={13} />
+                    </button>
+                  )}
+                  {selectedEvent.resource.driver && (
+                    <button
+                      onClick={() => {
+                        const targetDriver = selectedEvent.resource.driver;
+                        setSelectedEvent(null);
+                        setAgendaDriverModal(targetDriver);
+                      }}
+                      className="px-4 py-2 bg-sky-600 hover:bg-sky-700 text-white rounded-full text-xs font-black uppercase tracking-wider shadow-xs transition-all flex items-center gap-1.5 hover:-translate-y-0.5 cursor-pointer"
+                    >
+                      <span>Driver Agenda</span>
+                      <ExternalLink size={13} />
+                    </button>
+                  )}
+                </div>
               ) : <div />}
 
               <button 
@@ -784,6 +977,15 @@ export function CalendarPage() {
           </div>
         </div>
       )}
+      {/* Individual Driver Agenda Modal opened from Transfer List / Event Inspector */}
+      <DriverAgendaModal
+        isOpen={!!agendaDriverModal}
+        onClose={() => {
+          setAgendaDriverModal(null);
+          dispatch(fetchAllDriverEvents());
+        }}
+        driver={agendaDriverModal}
+      />
     </div>
   );
 }

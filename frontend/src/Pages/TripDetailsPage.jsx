@@ -29,10 +29,13 @@ import { DateRangePicker } from '../Components/DateRangePicker';
 import { TripDatesDisplayer } from '../Components/TripDatesDisplayer';
 import { TripAgendaModal } from '../Components/TripAgendaModal';
 import { TourAgendaModal } from '../Components/TourAgendaModal';
+import { DriverAgendaModal } from '../Components/DriverAgendaModal';
 import { DayPicker } from 'react-day-picker';
 import 'react-day-picker/style.css';
 import { resolveStoredHotelPhotoUrl } from '../utils/hotelPhoto';
 import { normalizeDayActivities, getCategoryConfig, getTimeSlotConfig } from '../utils/activityHelpers';
+import { resolveItineraryDayKey, getScheduledDriversForDay } from '../utils/driverHelpers';
+import { buildTripDocumentsData } from '../utils/tripDocuments';
 
 const libraries = ['places'];
 
@@ -89,6 +92,8 @@ export function TripDetailsPage() {
   const [showPdfPreview, setShowPdfPreview] = useState(false);
   const [isAgendaOpen, setIsAgendaOpen] = useState(false);
   const [isTourAgendaOpen, setIsTourAgendaOpen] = useState(false);
+  const [selectedDriverForAgenda, setSelectedDriverForAgenda] = useState(null);
+  const [driverDocFocusId, setDriverDocFocusId] = useState(null);
   const [isPriceModalOpen, setIsPriceModalOpen] = useState(false);
   const [priceDraft, setPriceDraft] = useState('');
   const [isSavingPrice, setIsSavingPrice] = useState(false);
@@ -677,99 +682,30 @@ export function TripDetailsPage() {
     { id: 'voucher', label: "Bon d'échange", desc: 'Hotel Voucher', icon: FileText }
   ];
 
-  // Map backend `trip` to document data formats
-  const formattedClientDoc = {
-    agency: "Urlaub auf Madagaskar",
-    client: trip.client?.name || "Client",
-    tourLeader: tripEvents.length > 0 ? tripEvents.map(e => e.driverId?.name).filter(Boolean).join(', ') : "TBD",
-    driver: tripEvents.length > 0 ? tripEvents.map(e => e.driverId?.name).filter(Boolean).join(', ') : "TBD",
-    duration: `${trip.duration} Tage`,
-    guests: `${(trip.client?.paxAdults || 0) + (trip.client?.paxChildren || 0)} (${trip.guestType || 'Standard'})`,
-    price: `${trip.totalPrice} €`,
-    itinerary: trip.itinerary?.map(item => ({
-      id: item.dayNumber,
-      date: item.date ? new Date(item.date).toLocaleDateString() : '',
-      activity: item.activities,
-      activityItems: normalizeDayActivities(item),
-      hotel: item.hotel?.name || "N/A",
-      driver: "Standard Route"
-    })) || [],
-    flights: [
-      trip.flights?.arrival?.date ? { id: 1, date: new Date(trip.flights.arrival.date).toLocaleDateString(), route: "Ankunft", flightNo: trip.flights.arrival.flightNumber, details: trip.flights.arrival.details } : null,
-      trip.flights?.departure?.date ? { id: 2, date: new Date(trip.flights.departure.date).toLocaleDateString(), route: "Rückflug", flightNo: trip.flights.departure.flightNumber, details: trip.flights.departure.details } : null
-    ].filter(Boolean),
-    inclusions: trip.inclusions || [],
-    exclusions: trip.exclusions || []
-  };
+  // Build all document data linked live to scheduled driver events (DriverEvent)
+  const tripDocuments = buildTripDocumentsData(trip, tripEvents, drivers, {
+    focusDriverId: driverDocFocusId
+  });
+  const {
+    uniqueDrivers = [],
+    formattedClientDoc,
+    formattedDriverDoc,
+    formattedReservationsDoc,
+    formattedVoucherDoc
+  } = tripDocuments || {};
 
-  const formattedDriverDoc = {
-    ...formattedClientDoc,
-    betreuung: "Deutschsprachige Betreuung",
-    itinerary: trip.itinerary?.map(item => ({
-      id: item.dayNumber,
-      date: item.date ? new Date(item.date).toLocaleDateString() : '',
-      activity: item.activities,
-      activityItems: normalizeDayActivities(item),
-      hotel: item.hotel?.name || "N/A",
-      driver: item.locationDetails || "Standard Route"
-    })) || []
-  };
-
-  const formattedReservationsDoc = {
-    title: `Reservation pour ${trip.client?.name}`,
-    requests: trip.itinerary?.filter(i => i.hotel).map((item, index) => ({
-      id: index + 1,
-      hotel: item.hotel.name,
-      greetings: "Bonjour,",
-      instruction: "Pouvez-vous confirmer par retour de mail + envoyer la facture au tarif agence la réservation suivante:",
-      reservations: [
-        `${trip.client?.name} - ${(trip.client?.paxAdults || 0) + (trip.client?.paxChildren || 0)} Pax - ${new Date(item.date).toLocaleDateString()} - 1 chambre standard`
-      ],
-      tags: [trip.guestType || "Bed & Breakfast", "Bed & Breakfast"]
-    })) || []
-  };
-
-  const formattedVoucherDoc = {
-    agency: {
-      name: "Urlaub auf Madagaskar",
-      address: "Villa Sibylle\nAntananarivo",
-      phone: "+261 33 12 048 92",
-      email: "kontakt@urlaub-auf-madagaskar.com"
+  // Calculate how many itinerary days have at least one scheduled driver covering them
+  const itineraryDriverCoverage = (trip.itinerary || []).reduce(
+    (acc, item, idx) => {
+      const dayKey = resolveItineraryDayKey(item, idx, trip.startDate);
+      const matches = getScheduledDriversForDay(dayKey, tripEvents, drivers);
+      return {
+        total: acc.total + 1,
+        covered: acc.covered + (matches.length > 0 ? 1 : 0)
+      };
     },
-    hotel: trip.itinerary?.find(i => i.hotel)?.hotel?.name || "Hotel",
-    paymentMode: "Au comptant : oui",
-    responsable: "Klaus Konnerth",
-    travelers: {
-      names: trip.client?.name,
-      pax: (trip.client?.paxAdults || 0) + (trip.client?.paxChildren || 0),
-      adults: trip.client?.paxAdults || 0,
-      children: trip.client?.paxChildren || 0
-    },
-    dates: {
-      arrival: trip.startDate ? new Date(trip.startDate).toLocaleDateString() : 'TBD',
-      departure: trip.endDate ? new Date(trip.endDate).toLocaleDateString() : 'TBD',
-      nights: trip.duration || 1,
-      dayUse: ""
-    },
-    rooms: {
-      double: 1,
-      twin: "",
-      triple: "",
-      family: ""
-    },
-    meals: {
-      type: "Bed & Breakfast",
-      breakfast: "OUI",
-      lunch: "NON",
-      dinner: "NON"
-    },
-    particularities: trip.guestType || "",
-    signatures: {
-      director: "Klaus Konnerth",
-      guide: tripEvents.length > 0 ? tripEvents.map(e => e.driverId?.name).filter(Boolean).join(', ') : "TBD",
-      driver: tripEvents.length > 0 ? tripEvents.map(e => e.driverId?.name).filter(Boolean).join(', ') : "TBD"
-    }
-  };
+    { total: 0, covered: 0 }
+  );
 
   const statusInfo = STATUS_CONFIG[trip.status] || STATUS_CONFIG.Inquiry;
   const GuestIcon = getGuestTypeIcon(trip.guestType);
@@ -1013,6 +949,11 @@ export function TripDetailsPage() {
                   </h3>
                   <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                     {trip.duration} Days • {trip.itinerary?.length || 0} Journey Destinations
+                    {itineraryDriverCoverage.total > 0 && (
+                      <span className="ml-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black bg-slate-900 text-white dark:bg-slate-700">
+                        <Car size={10} /> {itineraryDriverCoverage.covered}/{itineraryDriverCoverage.total} days covered
+                      </span>
+                    )}
                   </p>
                 </div>
               </div>
@@ -1321,11 +1262,28 @@ export function TripDetailsPage() {
                                           <Bed size={12} /> <span className="line-clamp-1">{item.hotel.name}</span>
                                         </span>
                                       )}
-                                      {item.driver?.name && (
-                                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-stone-100 text-slate-700 text-[10px] font-bold border border-stone-200 shadow-xs">
-                                          <Car size={12} /> <span className="line-clamp-1">{item.driver.name}</span>
-                                        </span>
-                                      )}
+                                      {(() => {
+                                        const dayKey = resolveItineraryDayKey(item, index, trip.startDate);
+                                        const dayDrivers = getScheduledDriversForDay(dayKey, tripEvents, drivers);
+                                        return dayDrivers.map((m) => {
+                                          const TypeIcon = m.typeConfig.icon;
+                                          return (
+                                            <span
+                                              key={m.event._id}
+                                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-black shadow-xs ${m.typeConfig.solidBadgeClass}`}
+                                            >
+                                              <TypeIcon size={11} />
+                                              <span className="line-clamp-1">
+                                                {m.driver.name}
+                                                {m.driverType !== 'Normal' &&
+                                                  (m.driver.name || '').trim().toLowerCase() !== m.typeConfig.shortLabel.toLowerCase()
+                                                  ? ` (${m.typeConfig.shortLabel})`
+                                                  : ''}
+                                              </span>
+                                            </span>
+                                          );
+                                        });
+                                      })()}
                                     </div>
                                   </div>
                                 </div>
@@ -1410,11 +1368,28 @@ export function TripDetailsPage() {
                                   <Bed size={13} /> <span className="line-clamp-1">{item.hotel.name}</span>
                                 </span>
                               )}
-                              {item.driver?.name && (
-                                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-stone-100/90 dark:bg-slate-800/90 text-slate-700 dark:text-slate-300 text-xs font-bold border border-stone-200/60 dark:border-slate-700/60">
-                                  <Car size={13} /> <span className="line-clamp-1">{item.driver.name}</span>
-                                </span>
-                              )}
+                              {(() => {
+                                const dayKey = resolveItineraryDayKey(item, index, trip.startDate);
+                                const dayDrivers = getScheduledDriversForDay(dayKey, tripEvents, drivers);
+                                return dayDrivers.map((m) => {
+                                  const TypeIcon = m.typeConfig.icon;
+                                  return (
+                                    <span
+                                      key={m.event._id}
+                                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-black ${m.typeConfig.solidBadgeClass}`}
+                                    >
+                                      <TypeIcon size={12} />
+                                      <span className="line-clamp-1">
+                                        {m.driver.name}
+                                        {m.driverType !== 'Normal' &&
+                                          (m.driver.name || '').trim().toLowerCase() !== m.typeConfig.shortLabel.toLowerCase()
+                                          ? ` • ${m.typeConfig.shortLabel}`
+                                          : ''}
+                                      </span>
+                                    </span>
+                                  );
+                                });
+                              })()}
                             </div>
                           </div>
                         </div>
@@ -1439,17 +1414,62 @@ export function TripDetailsPage() {
       ) : (activeTab === 'client' && !showPdfPreview) ? (
         <ItineraryManager trip={trip} />
       ) : (
-        <div className="bg-stone-100/70 dark:bg-slate-900/50 p-6 md:p-8 rounded-[2.5rem] border border-stone-200/80 dark:border-slate-800 overflow-x-auto shadow-inner relative flex justify-center">
-          <div className="absolute top-0 left-0 w-full h-full opacity-5 pointer-events-none" style={{ backgroundImage: 'radial-gradient(#000 1px, transparent 1px)', backgroundSize: '20px 20px' }}></div>
-          <div 
-            ref={documentRef}
-            className="relative z-10 transition-opacity duration-300"
-            style={{ width: '100%', maxWidth: '850px' }}
-          >
-            {activeTab === 'client' && <ClientItineraryDoc data={formattedClientDoc} isEditing={isEditing} />}
-            {activeTab === 'driver' && <DriverItineraryDoc data={formattedDriverDoc} isEditing={isEditing} />}
-            {activeTab === 'reservations' && <ReservationsDoc data={formattedReservationsDoc} isEditing={isEditing} />}
-            {activeTab === 'voucher' && <HotelVoucherDoc data={formattedVoucherDoc} isEditing={isEditing} />}
+        <div className="space-y-4">
+          {/* Driver Filter Bar for "Planung für Fahrer" so admin can export per-driver itineraries */}
+          {activeTab === 'driver' && uniqueDrivers.length > 0 && (
+            <div className="glass-panel rounded-3xl p-4 border border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                <Car size={15} className="text-brand-primary" />
+                <span>Linked Driver Schedule:</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDriverDocFocusId(null)}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all ${
+                    !driverDocFocusId
+                      ? 'bg-brand-primary text-white shadow-sm'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  Full Tour ({trip.itinerary?.length || 0}d)
+                </button>
+                {uniqueDrivers.map((entry) => {
+                  const isFocused = driverDocFocusId && String(driverDocFocusId) === String(entry.driver._id);
+                  const TypeIcon = entry.typeConfig.icon;
+                  return (
+                    <button
+                      key={entry.driver._id}
+                      type="button"
+                      onClick={() => setDriverDocFocusId(isFocused ? null : entry.driver._id)}
+                      className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all flex items-center gap-1.5 ${
+                        isFocused
+                          ? entry.typeConfig.solidBadgeClass + ' shadow-sm'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      <TypeIcon size={12} />
+                      <span>{entry.driver.name}</span>
+                      <span className="opacity-75 text-[10px]">({entry.typeConfig.shortLabel} • {entry.totalDays}d)</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="bg-stone-100/70 dark:bg-slate-900/50 p-6 md:p-8 rounded-[2.5rem] border border-stone-200/80 dark:border-slate-800 overflow-x-auto shadow-inner relative flex justify-center">
+            <div className="absolute top-0 left-0 w-full h-full opacity-5 pointer-events-none" style={{ backgroundImage: 'radial-gradient(#000 1px, transparent 1px)', backgroundSize: '20px 20px' }}></div>
+            <div 
+              ref={documentRef}
+              className="relative z-10 transition-opacity duration-300"
+              style={{ width: '100%', maxWidth: '850px' }}
+            >
+              {activeTab === 'client' && <ClientItineraryDoc data={formattedClientDoc} isEditing={isEditing} />}
+              {activeTab === 'driver' && <DriverItineraryDoc data={formattedDriverDoc} isEditing={isEditing} />}
+              {activeTab === 'reservations' && <ReservationsDoc data={formattedReservationsDoc} isEditing={isEditing} />}
+              {activeTab === 'voucher' && <HotelVoucherDoc data={formattedVoucherDoc} isEditing={isEditing} />}
+            </div>
           </div>
         </div>
       )}
@@ -1473,6 +1493,23 @@ export function TripDetailsPage() {
         trip={trip}
         tripEvents={tripEvents}
         drivers={drivers}
+        onOpenDriverAgenda={(driverObj) => {
+          setIsTourAgendaOpen(false);
+          setSelectedDriverForAgenda(driverObj);
+        }}
+      />
+
+      {/* Individual Driver Agenda Modal (launched from Tour Agenda) */}
+      <DriverAgendaModal
+        isOpen={!!selectedDriverForAgenda}
+        onClose={() => {
+          setSelectedDriverForAgenda(null);
+          if (id) {
+            dispatch(fetchDriverEventsByTrip(id));
+          }
+        }}
+        driver={selectedDriverForAgenda}
+        defaultTripId={trip?._id}
       />
       {/* Quick Price Modal (Luxury Glass Modal) */}
       {isPriceModalOpen && (

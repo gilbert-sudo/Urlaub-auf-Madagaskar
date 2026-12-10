@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
+import { getDriverTypeConfig } from '../utils/driverHelpers';
 
 export function ProfileViewerModal({ isOpen, onClose, data, type, onOpenAgenda }) {
   if (!isOpen || !data) return null;
@@ -41,6 +42,8 @@ export function ProfileViewerModal({ isOpen, onClose, data, type, onOpenAgenda }
     badge: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-300 dark:border-slate-700',
     dot: 'bg-slate-400'
   }) : null;
+  const driverTypeCfg = isDriver ? getDriverTypeConfig(data) : null;
+  const DriverTypeIcon = driverTypeCfg?.icon;
 
   return createPortal(
     <AnimatePresence>
@@ -100,8 +103,14 @@ export function ProfileViewerModal({ isOpen, onClose, data, type, onOpenAgenda }
               {data.name}
             </h2>
 
-            {/* Status or Category Pill */}
-            <div className="mt-2 flex items-center gap-2">
+            {/* Status & Driver Type Pills */}
+            <div className="mt-2 flex items-center justify-center flex-wrap gap-2">
+              {isDriver && driverTypeCfg && (
+                <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-black uppercase tracking-wider ${driverTypeCfg.solidBadgeClass}`}>
+                  {DriverTypeIcon && <DriverTypeIcon size={12} />}
+                  {driverTypeCfg.label}
+                </span>
+              )}
               {isDriver && currentStatus ? (
                 <span className={`inline-flex items-center gap-2 px-3.5 py-1 rounded-full text-xs font-black uppercase tracking-wider border ${currentStatus.badge}`}>
                   <span className={`w-2 h-2 rounded-full ${currentStatus.dot}`} />

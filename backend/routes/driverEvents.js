@@ -6,7 +6,9 @@ const { verifyToken, verifyRole } = require('./auth'); // Assuming there's a bas
 // Get events for a specific driver
 router.get('/driver/:driverId', async (req, res) => {
   try {
-    const events = await DriverEvent.find({ driverId: req.params.driverId }).populate('tripId', 'title startDate endDate');
+    const events = await DriverEvent.find({ driverId: req.params.driverId })
+      .populate('driverId', 'name avatar driverType phone email vehicleType languages status')
+      .populate('tripId', 'title startDate endDate');
     res.json(events);
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -16,7 +18,13 @@ router.get('/driver/:driverId', async (req, res) => {
 // Get all events (for CEO)
 router.get('/', async (req, res) => {
   try {
-    const events = await DriverEvent.find().populate('driverId', 'name avatar').populate('tripId', 'title');
+    const events = await DriverEvent.find()
+      .populate('driverId', 'name avatar driverType phone email vehicleType languages status')
+      .populate({
+        path: 'tripId',
+        select: 'title startDate endDate status client',
+        populate: { path: 'client', select: 'name paxAdults paxChildren' }
+      });
     res.json(events);
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -26,7 +34,9 @@ router.get('/', async (req, res) => {
 // Get events for a specific trip
 router.get('/trip/:tripId', async (req, res) => {
   try {
-    const events = await DriverEvent.find({ tripId: req.params.tripId }).populate('driverId');
+    const events = await DriverEvent.find({ tripId: req.params.tripId })
+      .populate('driverId')
+      .populate('tripId', 'title startDate endDate');
     res.json(events);
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -40,6 +50,10 @@ router.post('/', async (req, res) => {
   
   try {
     const savedEvent = await newEvent.save();
+    await savedEvent.populate([
+      { path: 'driverId', select: 'name avatar driverType phone email vehicleType languages status' },
+      { path: 'tripId', select: 'title startDate endDate' }
+    ]);
     res.status(201).json(savedEvent);
   } catch (err) {
     res.status(400).json({ message: err.message });
@@ -53,7 +67,9 @@ router.put('/:id', async (req, res) => {
       req.params.id,
       { $set: req.body },
       { new: true }
-    );
+    )
+      .populate('driverId', 'name avatar driverType phone email vehicleType languages status')
+      .populate('tripId', 'title startDate endDate');
     res.json(updatedEvent);
   } catch (err) {
     res.status(400).json({ message: err.message });

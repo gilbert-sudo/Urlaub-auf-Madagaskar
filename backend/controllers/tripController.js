@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const Trip = require('../models/Trip');
 const ItineraryItem = require('../models/ItineraryItem');
+const DriverEvent = require('../models/DriverEvent');
 
 exports.getAllTrips = async (req, res) => {
   try {
@@ -204,19 +205,26 @@ exports.generateShareToken = async (req, res) => {
 
 exports.getSharedTrip = async (req, res) => {
   try {
-    // Populate client, hotel, driver to give full details on the client side
+    // Populate client, hotel, and attach scheduled driver events for this trip
     const trip = await Trip.findOne({ shareToken: req.params.token })
       .populate('client', 'name paxAdults paxChildren')
       .populate({
         path: 'itinerary',
         populate: [
-          { path: 'hotel', select: 'name address' }
+          { path: 'hotel', select: 'name address city coordinates photoData photoMimeType photoUrl placeId' }
         ]
       });
       
     if (!trip) return res.status(404).json({ message: 'Trip not found or link invalid' });
+
+    const driverEvents = await DriverEvent.find({ tripId: trip._id })
+      .populate('driverId', 'name avatar driverType vehicleType languages')
+      .sort({ start: 1 });
+
+    const tripObj = trip.toObject();
+    tripObj.driverEvents = driverEvents;
     
-    res.json(trip);
+    res.json(tripObj);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

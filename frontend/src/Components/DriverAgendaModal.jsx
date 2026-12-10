@@ -1,12 +1,19 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
-import { addDriverEvent, updateDriverEvent, deleteDriverEvent, fetchDriverEvents, fetchDriverEventsByTrip } from '../store/slices/driverEventsSlice';
+import { addDriverEvent, updateDriverEvent, deleteDriverEvent, fetchDriverEvents, fetchDriverEventsByTrip, fetchAllDriverEvents } from '../store/slices/driverEventsSlice';
 import { fetchTrips } from '../store/slices/tripsSlice';
+import { fetchDrivers } from '../store/slices/driversSlice';
 import axios from 'axios';
 import { startOfDay, endOfDay, format, addHours, differenceInDays } from 'date-fns';
-import { CalendarIcon, Car, Map, Trash2, X, Briefcase, Plus, RotateCcw, Check, CalendarCheck } from 'lucide-react';
+import { CalendarIcon, Car, Map, Trash2, X, Briefcase, Plus, RotateCcw, Check, CalendarCheck, ArrowLeftRight, ArrowLeft } from 'lucide-react';
 import { toast } from 'sonner';
 import { AgendaModal } from './AgendaModal';
+import { TransferDriversListPanel } from './TransferDriversListPanel';
+import {
+  getDriverTypeConfig,
+  isTransferDriver,
+  resolveDriverObject
+} from '../utils/driverHelpers';
 
 export function DriverAgendaModal({ isOpen, onClose, driver, defaultTripId = null }) {
   const dispatch = useDispatch();
@@ -14,8 +21,17 @@ export function DriverAgendaModal({ isOpen, onClose, driver, defaultTripId = nul
   const { events } = driverEventsState;
   const tripsState = useSelector((state) => state.trips) || { items: [], status: 'idle' };
   const { items: trips, status: tripsStatus } = tripsState;
+  const drivers = useSelector((state) => state.drivers?.items || []);
+
+  // Support switching to a Transfer driver from the Transfer-Only List panel inside the agenda
+  const [activeDriverOverride, setActiveDriverOverride] = useState(null);
+  const activeDriver = activeDriverOverride || driver;
 
   const [localEvents, setLocalEvents] = useState(null);
+  const [allFleetEvents, setAllFleetEvents] = useState([]);
+  const [showTransferList, setShowTransferList] = useState(false);
+  const [transferFilterDriverId, setTransferFilterDriverId] = useState(null);
+  const [transferScope, setTransferScope] = useState(defaultTripId ? 'trip' : 'all');
   const [currentDate, setCurrentDate] = useState(new Date());
   const [calendarView, setCalendarView] = useState('year');
 
@@ -39,16 +55,31 @@ export function DriverAgendaModal({ isOpen, onClose, driver, defaultTripId = nul
   const [editFormData, setEditFormData] = useState(null);
   const [showEventForm, setShowEventForm] = useState(false);
 
-  // Fetch driver events and trips when modal opens
+  // Reset override when modal closes or incoming driver prop changes
   useEffect(() => {
-    if (isOpen && driver) {
-      dispatch(fetchDriverEvents(driver._id));
+    setActiveDriverOverride(null);
+    setShowTransferList(false);
+    setTransferFilterDriverId(null);
+    setTransferScope(defaultTripId ? 'trip' : 'all');
+  }, [driver?._id, isOpen, defaultTripId]);
+
+  // Fetch driver events, fleet transfer events, drivers, and trips when modal opens
+  useEffect(() => {
+    if (isOpen && activeDriver) {
+      dispatch(fetchDriverEvents(activeDriver._id));
+      if (drivers.length === 0) {
+        dispatch(fetchDrivers());
+      }
       
       const fetchLocally = async () => {
         try {
           const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
-          const res = await axios.get(`${API_URL}/api/driver-events/driver/${driver._id}`);
-          setLocalEvents(res.data);
+          const [driverRes, allRes] = await Promise.all([
+            axios.get(`${API_URL}/api/driver-events/driver/${activeDriver._id}`),
+            axios.get(`${API_URL}/api/driver-events`)
+          ]);
+          setLocalEvents(driverRes.data);
+          setAllFleetEvents(allRes.data || []);
         } catch (error) {
           console.error("Local fetch failed", error);
         }
@@ -66,7 +97,7 @@ export function DriverAgendaModal({ isOpen, onClose, driver, defaultTripId = nul
       setShowEventForm(false);
       setCalendarView('year');
     }
-  }, [isOpen, driver, dispatch, tripsStatus]);
+  }, [isOpen, activeDriver?._id, dispatch, tripsStatus, drivers.length]);
 
   const defaultDate = useMemo(() => {
     if (defaultTripId) {
@@ -158,6 +189,7 @@ export function DriverAgendaModal({ isOpen, onClose, driver, defaultTripId = nul
       if (localEvents) {
         setLocalEvents(localEvents.map(e => e._id === saved._id ? saved : e));
       }
+      setAllFleetEvents(prev => prev.map(e => e._id === saved._id ? saved : e));
       if (defaultTripId) {
         dispatch(fetchDriverEventsByTrip(defaultTripId));
       }
@@ -211,7 +243,7 @@ export function DriverAgendaModal({ isOpen, onClose, driver, defaultTripId = nul
     }
 
     const payload = {
-      driverId: driver?._id,
+      driverId: activeDriver?._id,
       title,
       start: newEventData.start,
       end: newEventData.end,
@@ -226,6 +258,7 @@ export function DriverAgendaModal({ isOpen, onClose, driver, defaultTripId = nul
       if (localEvents) {
         setLocalEvents([...localEvents, saved]);
       }
+      setAllFleetEvents(prev => [...prev, saved]);
       if (defaultTripId) {
         dispatch(fetchDriverEventsByTrip(defaultTripId));
       }
@@ -285,6 +318,7 @@ export function DriverAgendaModal({ isOpen, onClose, driver, defaultTripId = nul
       if (localEvents) {
         setLocalEvents(localEvents.map(e => e._id === saved._id ? saved : e));
       }
+      setAllFleetEvents(prev => prev.map(e => e._id === saved._id ? saved : e));
       if (defaultTripId) {
         dispatch(fetchDriverEventsByTrip(defaultTripId));
       }
@@ -304,6 +338,7 @@ export function DriverAgendaModal({ isOpen, onClose, driver, defaultTripId = nul
         if (localEvents) {
           setLocalEvents(localEvents.filter(e => e._id !== selectedEvent._id));
         }
+        setAllFleetEvents(prev => prev.filter(e => e._id !== selectedEvent._id));
         if (defaultTripId) {
           dispatch(fetchDriverEventsByTrip(defaultTripId));
         }
@@ -487,9 +522,39 @@ export function DriverAgendaModal({ isOpen, onClose, driver, defaultTripId = nul
     return { 'data-date': date.toISOString() };
   };
 
-  // Header actions matching TripAgendaModal plus "+ New Schedule" capability
+  // Scoped fleet events for the Transfer-Only List panel
+  const scopedTransferPanelEvents = useMemo(() => {
+    if (defaultTripId && transferScope === 'trip') {
+      return allFleetEvents.filter((ev) => {
+        const tid = typeof ev.tripId === 'object' ? ev.tripId?._id : ev.tripId;
+        return tid && String(tid) === String(defaultTripId);
+      });
+    }
+    return allFleetEvents;
+  }, [allFleetEvents, defaultTripId, transferScope]);
+
+  const transferCount = useMemo(() => {
+    return scopedTransferPanelEvents.filter((ev) =>
+      isTransferDriver(resolveDriverObject(ev.driverId, drivers))
+    ).length;
+  }, [scopedTransferPanelEvents, drivers]);
+
+  const activeDriverTypeCfg = getDriverTypeConfig(activeDriver);
+
+  // Header actions matching TripAgendaModal plus Transfer-Only List toggle & "+ New Schedule"
   const HeaderActions = (
-    <div className="flex items-center gap-3">
+    <div className="flex items-center gap-2.5 flex-wrap">
+      {activeDriverOverride && driver && (
+        <button
+          type="button"
+          onClick={() => setActiveDriverOverride(null)}
+          className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold rounded-full transition-colors"
+        >
+          <ArrowLeft size={13} />
+          <span>Back to {driver.name}</span>
+        </button>
+      )}
+
       {isModified ? (
         <div className="flex items-center gap-2 animate-in fade-in duration-200">
           <button 
@@ -528,13 +593,41 @@ export function DriverAgendaModal({ isOpen, onClose, driver, defaultTripId = nul
           </button>
         </div>
       ) : (
-        <button 
-          onClick={() => handleStartCreate()} 
-          className="flex items-center gap-1.5 px-4 py-2 bg-brand-primary text-white text-xs font-bold rounded-xl shadow-md hover:shadow-lg hover:bg-brand-600 transition-all hover:-translate-y-0.5"
-          title="Create a new schedule for this driver"
-        >
-          <Plus size={15} strokeWidth={2.5} /> New Schedule
-        </button>
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              setShowTransferList((prev) => !prev);
+              if (!showTransferList) {
+                setShowEventForm(false);
+                setSelectedEvent(null);
+              }
+            }}
+            className={`flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-black transition-all shadow-xs ${
+              showTransferList
+                ? 'bg-sky-600 text-white shadow-sky-600/25'
+                : 'bg-slate-900 text-white dark:bg-slate-700 hover:bg-sky-600'
+            }`}
+            title="Show Transfer-Only Drivers List inside Agenda"
+          >
+            <ArrowLeftRight size={13} />
+            <span>Transfer List</span>
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-white text-sky-700">
+              {transferCount}
+            </span>
+          </button>
+
+          <button 
+            onClick={() => {
+              setShowTransferList(false);
+              handleStartCreate();
+            }} 
+            className="flex items-center gap-1.5 px-4 py-2 bg-brand-primary text-white text-xs font-bold rounded-full shadow-md hover:shadow-lg hover:bg-brand-600 transition-all hover:-translate-y-0.5"
+            title="Create a new schedule for this driver"
+          >
+            <Plus size={15} strokeWidth={2.5} /> New Schedule
+          </button>
+        </>
       )}
     </div>
   );
@@ -743,15 +836,77 @@ export function DriverAgendaModal({ isOpen, onClose, driver, defaultTripId = nul
     ) : null
   );
 
-  if (!isOpen || !driver) return null;
+  if (!isOpen || !activeDriver) return null;
+
+  const TransferListSidebar = showTransferList && !showEventForm ? (
+    <div className="h-full flex flex-col">
+      {defaultTripId && (
+        <div className="px-4 pt-3 pb-2 bg-sky-700 text-white flex items-center justify-between gap-2 shrink-0">
+          <span className="text-[10px] font-black uppercase tracking-wider text-sky-100">Scope</span>
+          <div className="flex items-center gap-1 bg-sky-800 p-0.5 rounded-full">
+            <button
+              type="button"
+              onClick={() => setTransferScope('trip')}
+              className={`px-2.5 py-0.5 rounded-full text-[10px] font-black transition-colors ${
+                transferScope === 'trip' ? 'bg-white text-sky-700' : 'text-sky-100 hover:text-white'
+              }`}
+            >
+              This Tour
+            </button>
+            <button
+              type="button"
+              onClick={() => setTransferScope('all')}
+              className={`px-2.5 py-0.5 rounded-full text-[10px] font-black transition-colors ${
+                transferScope === 'all' ? 'bg-white text-sky-700' : 'text-sky-100 hover:text-white'
+              }`}
+            >
+              All Fleet
+            </button>
+          </div>
+        </div>
+      )}
+      <div className="flex-1 min-h-0">
+        <TransferDriversListPanel
+          drivers={drivers}
+          events={scopedTransferPanelEvents}
+          trips={trips}
+          selectedDriverId={transferFilterDriverId}
+          onSelectDriverFilter={setTransferFilterDriverId}
+          onSelectEvent={(rawEv, item) => {
+            if (item?.startDate) {
+              setCurrentDate(item.startDate);
+            }
+            const evDriverId = typeof rawEv.driverId === 'object' ? rawEv.driverId?._id : rawEv.driverId;
+            if (evDriverId && String(evDriverId) === String(activeDriver._id)) {
+              const matchingCalEvent = calendarEvents.find((ce) => String(ce._id) === String(rawEv._id));
+              if (matchingCalEvent) {
+                setShowTransferList(false);
+                handleSelectEvent(matchingCalEvent);
+              }
+            } else if (item?.driver) {
+              setActiveDriverOverride(item.driver);
+              toast.info(`Switched agenda to Transfer driver "${item.driver.name}"`);
+            }
+          }}
+          onOpenDriverAgenda={(targetDriver) => {
+            setActiveDriverOverride(targetDriver);
+            toast.info(`Viewing ${targetDriver.name}'s Agenda`);
+          }}
+          onClose={() => setShowTransferList(false)}
+          contextLabel={defaultTripId && transferScope === 'trip' ? 'Tour Transfer Shifts' : 'All Fleet Transfers'}
+          emptyEventsMessage="No Transfer driver schedules found."
+        />
+      </div>
+    </div>
+  ) : null;
 
   return (
     <AgendaModal
       isOpen={isOpen}
       onClose={onClose}
-      title={`${driver.name}'s Agenda`}
+      title={`${activeDriver.name}'s Agenda • ${activeDriverTypeCfg.label}`}
       subtitle={defaultTripId ? "Manage schedule for this tour and personal time" : "Manage schedule, tours, and personal time"}
-      icon={Car}
+      icon={activeDriverTypeCfg.icon || Car}
       events={calendarEvents}
       defaultDate={defaultDate}
       date={currentDate}
@@ -761,11 +916,14 @@ export function DriverAgendaModal({ isOpen, onClose, driver, defaultTripId = nul
       onEventDrop={handleEventDrop}
       onEventResize={handleEventResize}
       onSelectSlot={handleSelectSlot}
-      onSelectEvent={handleSelectEvent}
+      onSelectEvent={(ev) => {
+        setShowTransferList(false);
+        handleSelectEvent(ev);
+      }}
       eventStyleGetter={eventStyleGetter}
       dayPropGetter={dayPropGetter}
       headerActions={HeaderActions}
-      sidebarContent={showEventForm ? SidebarContent : null}
+      sidebarContent={showEventForm ? SidebarContent : TransferListSidebar}
       availableViews={['year', 'month', 'week', 'day', 'agenda']}
       defaultView="year"
     />

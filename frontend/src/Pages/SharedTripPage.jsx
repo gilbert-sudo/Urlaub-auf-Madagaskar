@@ -6,6 +6,7 @@ import { GoogleMap, useJsApiLoader, MarkerF, InfoWindowF, PolylineF, OverlayView
 import { MapPin, Calendar, Bed, Car, Clock, Phone, Map as MapIcon, Compass, CheckCircle2, XCircle, Info, Plane, List } from 'lucide-react';
 import { resolveStoredHotelPhotoUrl } from '../utils/hotelPhoto';
 import { normalizeDayActivities, getCategoryConfig, getTimeSlotConfig } from '../utils/activityHelpers';
+import { resolveItineraryDayKey, getScheduledDriversForDay } from '../utils/driverHelpers';
 
 const libraries = ['places'];
 
@@ -480,22 +481,39 @@ export function SharedTripPage() {
                         );
                       })()}
 
-                      {(day.hotel?.name || day.driver?.name) && (
-                        <div className="flex flex-wrap gap-2 mt-2 pl-[3.75rem]">
-                          {day.hotel?.name && (
-                            <div className="flex items-center gap-1.5 bg-orange-50 px-3 py-1.5 rounded-full border border-orange-100/50">
-                              <Bed size={14} className="text-orange-500 shrink-0" />
-                              <span className="text-[13px] font-bold text-gray-800 truncate max-w-[160px]">{day.hotel.name}</span>
-                            </div>
-                          )}
-                          {day.driver?.name && (
-                            <div className="flex items-center gap-1.5 bg-emerald-50 px-3 py-1.5 rounded-full border border-emerald-100/50">
-                              <Car size={14} className="text-emerald-500 shrink-0" />
-                              <span className="text-[13px] font-bold text-gray-800 truncate max-w-[140px]">{day.driver.name}</span>
-                            </div>
-                          )}
-                        </div>
-                      )}
+                      {(() => {
+                        const dayKey = resolveItineraryDayKey(day, index, trip.startDate);
+                        const dayDrivers = getScheduledDriversForDay(dayKey, trip.driverEvents || []);
+                        if (!day.hotel?.name && dayDrivers.length === 0) return null;
+                        return (
+                          <div className="flex flex-wrap gap-2 mt-2 pl-[3.75rem]">
+                            {day.hotel?.name && (
+                              <div className="flex items-center gap-1.5 bg-orange-50 px-3 py-1.5 rounded-full border border-orange-100/50">
+                                <Bed size={14} className="text-orange-500 shrink-0" />
+                                <span className="text-[13px] font-bold text-gray-800 truncate max-w-[160px]">{day.hotel.name}</span>
+                              </div>
+                            )}
+                            {dayDrivers.map((m) => {
+                              const TypeIcon = m.typeConfig.icon;
+                              return (
+                                <div
+                                  key={m.event._id}
+                                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-black ${m.typeConfig.solidBadgeClass}`}
+                                >
+                                  <TypeIcon size={13} className="shrink-0" />
+                                  <span className="truncate max-w-[160px]">
+                                    {m.driver.name}
+                                    {m.driverType !== 'Normal' &&
+                                      (m.driver.name || '').trim().toLowerCase() !== m.typeConfig.shortLabel.toLowerCase()
+                                      ? ` • ${m.typeConfig.shortLabel}`
+                                      : ''}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })}
@@ -695,11 +713,28 @@ export function SharedTripPage() {
                                 <Bed size={12} /> <span className="line-clamp-1">{item.hotel.name}</span>
                               </span>
                             )}
-                            {item.driver?.name && (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold border border-emerald-200/60 shadow-sm">
-                                <Car size={12} /> <span className="line-clamp-1">{item.driver.name}</span>
-                              </span>
-                            )}
+                            {(() => {
+                              const dayKey = resolveItineraryDayKey(item, index, trip.startDate);
+                              const dayDrivers = getScheduledDriversForDay(dayKey, trip.driverEvents || []);
+                              return dayDrivers.map((m) => {
+                                const TypeIcon = m.typeConfig.icon;
+                                return (
+                                  <span
+                                    key={m.event._id}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-black shadow-sm ${m.typeConfig.solidBadgeClass}`}
+                                  >
+                                    <TypeIcon size={11} />
+                                    <span className="line-clamp-1">
+                                      {m.driver.name}
+                                      {m.driverType !== 'Normal' &&
+                                        (m.driver.name || '').trim().toLowerCase() !== m.typeConfig.shortLabel.toLowerCase()
+                                        ? ` (${m.typeConfig.shortLabel})`
+                                        : ''}
+                                    </span>
+                                  </span>
+                                );
+                              });
+                            })()}
                           </div>
                         </div>
                       </div>

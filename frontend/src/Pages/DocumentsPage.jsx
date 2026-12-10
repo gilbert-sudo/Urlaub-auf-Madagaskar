@@ -1,6 +1,9 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { fetchTrips } from '../store/slices/tripsSlice';
+import { fetchDrivers } from '../store/slices/driversSlice';
+import { fetchDriverEventsByTrip } from '../store/slices/driverEventsSlice';
+import { buildTripDocumentsData } from '../utils/tripDocuments';
 import { Button } from '../Components/Button';
 import { 
   Folder, FileText, Download, FileCheck, Bed, Map, 
@@ -17,6 +20,8 @@ import { motion, AnimatePresence } from 'framer-motion';
 export function DocumentsPage() {
   const dispatch = useDispatch();
   const { items: trips, loading, status } = useSelector((state) => state.trips);
+  const drivers = useSelector((state) => state.drivers?.items || []);
+  const tripEvents = useSelector((state) => state.driverEvents?.tripEvents || []);
   const documentRef = useRef(null);
 
   const [currentPath, setCurrentPath] = useState(null); // null = root, trip object = inside folder
@@ -29,7 +34,19 @@ export function DocumentsPage() {
     if (status === 'idle') {
       dispatch(fetchTrips());
     }
+    dispatch(fetchDrivers());
   }, [dispatch, status]);
+
+  useEffect(() => {
+    if (currentPath?._id) {
+      dispatch(fetchDriverEventsByTrip(currentPath._id));
+    }
+  }, [dispatch, currentPath?._id]);
+
+  const builtDocuments = useMemo(() => {
+    if (!currentPath) return null;
+    return buildTripDocumentsData(currentPath, tripEvents, drivers);
+  }, [currentPath, tripEvents, drivers]);
 
   const documentTypes = [
     { id: 'client', label: 'Reiseplanung', desc: 'Client Itinerary', icon: Map, component: ClientItineraryDoc, fileName: 'Reiseplanung.pdf', color: 'text-blue-500', bg: 'bg-blue-50 dark:bg-blue-500/10' },
@@ -79,6 +96,15 @@ export function DocumentsPage() {
 
   const activeDoc = documentTypes.find(d => d.id === selectedFile);
   const ActiveComponent = activeDoc?.component;
+
+  const activeDocData = useMemo(() => {
+    if (!builtDocuments || !selectedFile) return undefined;
+    if (selectedFile === 'client') return builtDocuments.formattedClientDoc;
+    if (selectedFile === 'driver') return builtDocuments.formattedDriverDoc;
+    if (selectedFile === 'reservations') return builtDocuments.formattedReservationsDoc;
+    if (selectedFile === 'voucher') return builtDocuments.formattedVoucherDoc;
+    return undefined;
+  }, [builtDocuments, selectedFile]);
 
 
 
@@ -254,7 +280,7 @@ export function DocumentsPage() {
                   transformOrigin: 'top center',
                 }}
               >
-                <ActiveComponent />
+                <ActiveComponent data={activeDocData} />
               </div>
             </div>
           </motion.div>

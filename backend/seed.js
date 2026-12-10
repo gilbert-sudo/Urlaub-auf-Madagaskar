@@ -41,28 +41,31 @@ const seedData = async () => {
       notes: 'Hochzeitsreise'
     });
 
-    // Create Driver
+    // Create Drivers with explicit Driver Types (Normal, Transfer, Hotelbetreuung)
     const aina = await Driver.create({
       name: 'Aina',
+      driverType: 'Normal',
       email: 'aina@example.com',
       phone: '+261331234567',
-      languages: ['German', 'French', 'English'],
+      languages: ['French', 'Malagasy', 'German', 'English'],
       vehicleType: '4x4 Nissan'
     });
     
     const transfer = await Driver.create({
-      name: 'Transfer',
+      name: 'Jean-Luc Raveloson',
+      driverType: 'Transfer',
       email: 'transfer@example.com',
-      phone: '',
-      languages: [],
+      phone: '+261340011223',
+      languages: ['French', 'Malagasy', 'English'],
       vehicleType: 'Van'
     });
 
     const hotelbetreuung = await Driver.create({
-      name: 'Hotelbetreuung',
+      name: 'Miora Rakoto',
+      driverType: 'Hotelbetreuung',
       email: 'hotelbetreuung@example.com',
-      phone: '',
-      languages: [],
+      phone: '+261324455667',
+      languages: ['French', 'Malagasy', 'German', 'English'],
       vehicleType: 'None'
     });
 

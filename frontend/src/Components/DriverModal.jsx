@@ -2,30 +2,36 @@ import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useDispatch } from 'react-redux';
 import { createDriver, updateDriver } from '../store/slices/driversSlice';
-import { X, Sparkles, Camera, Car, Globe, Mail, Phone, User, CheckCircle2 } from 'lucide-react';
+import { X, Sparkles, Camera, Car, Mail, Phone, User, Check, Shield } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
+import { DRIVER_TYPES, DRIVER_TYPE_CONFIG, getDriverType } from '../utils/driverHelpers';
+import { LanguageSelector } from './LanguageSelector';
 
 export function DriverModal({ isOpen, onClose, driver }) {
   const dispatch = useDispatch();
   const [formData, setFormData] = useState({
     name: '',
+    driverType: '',
     email: '',
     phone: '',
-    languages: '',
+    languages: [],
     vehicleType: '',
     status: 'Available',
     avatar: ''
   });
+  const [typeError, setTypeError] = useState(false);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    setTypeError(false);
     if (driver) {
       setFormData({
         name: driver.name || '',
+        driverType: getDriverType(driver),
         email: driver.email || '',
         phone: driver.phone || '',
-        languages: driver.languages ? driver.languages.join(', ') : '',
+        languages: Array.isArray(driver.languages) ? driver.languages.filter(Boolean) : [],
         vehicleType: driver.vehicleType || '',
         status: driver.status || 'Available',
         avatar: driver.avatar || ''
@@ -33,9 +39,10 @@ export function DriverModal({ isOpen, onClose, driver }) {
     } else {
       setFormData({
         name: '',
+        driverType: '',
         email: '',
         phone: '',
-        languages: '',
+        languages: [],
         vehicleType: '',
         status: 'Available',
         avatar: ''
@@ -50,6 +57,14 @@ export function DriverModal({ isOpen, onClose, driver }) {
     setFormData(prev => ({
       ...prev,
       [name]: value
+    }));
+  };
+
+  const handleSelectDriverType = (typeId) => {
+    setTypeError(false);
+    setFormData(prev => ({
+      ...prev,
+      driverType: typeId
     }));
   };
 
@@ -74,11 +89,20 @@ export function DriverModal({ isOpen, onClose, driver }) {
       toast.error('Chauffeur name is required');
       return;
     }
+    if (!formData.driverType) {
+      setTypeError(true);
+      toast.error('Please assign a driver type (Normal Driver, Transfer, or Hotelbetreuung)');
+      return;
+    }
     setLoading(true);
     try {
       const dataToSubmit = {
         ...formData,
-        languages: formData.languages.split(',').map(lang => lang.trim()).filter(Boolean)
+        name: formData.name.trim(),
+        driverType: formData.driverType,
+        languages: Array.isArray(formData.languages)
+          ? formData.languages.map(lang => String(lang).trim()).filter(Boolean)
+          : []
       };
 
       if (driver) {
@@ -86,7 +110,7 @@ export function DriverModal({ isOpen, onClose, driver }) {
         toast.success(`Chauffeur "${dataToSubmit.name}" updated successfully`);
       } else {
         await dispatch(createDriver(dataToSubmit)).unwrap();
-        toast.success(`Chauffeur "${dataToSubmit.name}" registered successfully`);
+        toast.success(`Chauffeur "${dataToSubmit.name}" registered as ${DRIVER_TYPE_CONFIG[dataToSubmit.driverType]?.label || dataToSubmit.driverType}`);
       }
       onClose();
     } catch (error) {
@@ -114,13 +138,13 @@ export function DriverModal({ isOpen, onClose, driver }) {
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.96, y: 16 }}
           transition={{ duration: 0.25, ease: 'easeOut' }}
-          className="relative bg-white dark:bg-slate-900 rounded-3xl sm:rounded-4xl shadow-2xl border border-slate-200/80 dark:border-slate-800 w-full max-w-xl overflow-hidden flex flex-col max-h-[92vh] z-10"
+          className="relative bg-white dark:bg-slate-900 rounded-3xl sm:rounded-4xl shadow-2xl border border-slate-200/80 dark:border-slate-800 w-full max-w-2xl overflow-hidden flex flex-col max-h-[92vh] z-10"
         >
           {/* Header */}
           <div className="px-6 sm:px-8 py-5 border-b border-slate-200/70 dark:border-slate-800/70 flex items-center justify-between sticky top-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl z-20">
             <div>
               <div className="flex items-center gap-2 mb-1">
-                <span className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-brand-primary/10 text-brand-primary border border-brand-primary/20">
+                <span className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-brand-primary text-white">
                   <Sparkles size={11} className="text-brand-accent" />
                   Chauffeur Portfolio
                 </span>
@@ -131,6 +155,7 @@ export function DriverModal({ isOpen, onClose, driver }) {
               </h2>
             </div>
             <button 
+              type="button"
               onClick={onClose}
               className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white flex items-center justify-center transition-colors"
             >
@@ -139,7 +164,7 @@ export function DriverModal({ isOpen, onClose, driver }) {
           </div>
 
           {/* Form Content */}
-          <div className="p-6 sm:p-8 overflow-y-auto">
+          <div className="p-6 sm:p-8 overflow-y-auto custom-scrollbar">
             <form id="driver-form" onSubmit={handleSubmit} className="space-y-5">
               
               {/* Avatar & Photo Picker */}
@@ -173,7 +198,7 @@ export function DriverModal({ isOpen, onClose, driver }) {
                     Upload a professional portrait of the chauffeur. Max 3MB (PNG, JPG).
                   </p>
                   <div className="flex items-center justify-center sm:justify-start gap-2">
-                    <label className="px-4 py-1.5 rounded-full text-xs font-bold text-brand-primary bg-brand-primary/10 hover:bg-brand-primary/20 border border-brand-primary/25 cursor-pointer transition-colors">
+                    <label className="px-4 py-1.5 rounded-full text-xs font-bold text-white bg-brand-primary hover:bg-brand-secondary cursor-pointer transition-colors shadow-xs">
                       Select Image
                       <input
                         type="file"
@@ -192,6 +217,72 @@ export function DriverModal({ isOpen, onClose, driver }) {
                       </button>
                     )}
                   </div>
+                </div>
+              </div>
+
+              {/* Driver Type Assignment (Mandatory) */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between ml-1">
+                  <label className="text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                    <Shield size={13} className="text-brand-primary" />
+                    Driver Type <span className="text-brand-primary">*</span>
+                  </label>
+                  {typeError ? (
+                    <span className="text-[11px] font-bold text-red-600 dark:text-red-400">
+                      Required: select a role
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-medium text-slate-400">
+                      Assign role category
+                    </span>
+                  )}
+                </div>
+
+                <div className={`grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-1.5 rounded-2xl transition-all ${
+                  typeError
+                    ? 'bg-red-50 dark:bg-red-950/30 ring-2 ring-red-500'
+                    : 'bg-slate-50/80 dark:bg-slate-800/50'
+                }`}>
+                  {DRIVER_TYPES.map((typeId) => {
+                    const cfg = DRIVER_TYPE_CONFIG[typeId];
+                    const TypeIcon = cfg.icon;
+                    const isSelected = formData.driverType === typeId;
+                    return (
+                      <button
+                        key={typeId}
+                        type="button"
+                        onClick={() => handleSelectDriverType(typeId)}
+                        className={`p-3 rounded-2xl text-left transition-all flex flex-col justify-between gap-2 cursor-pointer active:scale-[0.98] ${
+                          isSelected
+                            ? cfg.activeCardClass
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shadow-2xs'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                            isSelected
+                              ? 'bg-white/20 text-current'
+                              : cfg.solidBadgeClass
+                          }`}>
+                            <TypeIcon size={15} strokeWidth={2.5} />
+                          </div>
+                          {isSelected && (
+                            <div className="w-5 h-5 rounded-full bg-white/25 flex items-center justify-center shrink-0">
+                              <Check size={12} strokeWidth={3} />
+                            </div>
+                          )}
+                        </div>
+                        <div>
+                          <div className="font-black text-xs leading-tight">{cfg.label}</div>
+                          <div className={`text-[10px] mt-0.5 leading-snug ${
+                            isSelected ? 'opacity-85' : 'text-slate-400 dark:text-slate-500'
+                          }`}>
+                            {cfg.description}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -257,25 +348,13 @@ export function DriverModal({ isOpen, onClose, driver }) {
                 </div>
               </div>
 
-              {/* Languages */}
-              <div>
-                <label className="text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 ml-1 block mb-1.5">
-                  Spoken Languages <span className="text-[11px] font-normal text-slate-400">(Comma separated)</span>
-                </label>
-                <div className="relative">
-                  <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-slate-400">
-                    <Globe size={16} />
-                  </div>
-                  <input
-                    type="text"
-                    name="languages"
-                    value={formData.languages}
-                    onChange={handleChange}
-                    className="w-full pl-11 pr-4 py-3 bg-slate-50/60 dark:bg-slate-800/60 border-2 border-slate-100 dark:border-slate-800 rounded-2xl focus:outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-brand-primary/60 focus:ring-4 focus:ring-brand-primary/10 transition-all text-xs md:text-sm font-semibold text-slate-800 dark:text-white"
-                    placeholder="French, English, German, Malagasy"
-                  />
-                </div>
-              </div>
+              {/* Spoken Languages Selector (Madagascar Priority + Expandable Rest) */}
+              <LanguageSelector
+                value={formData.languages}
+                onChange={(nextLanguages) =>
+                  setFormData(prev => ({ ...prev, languages: nextLanguages }))
+                }
+              />
 
               {/* Vehicle Type & Status */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -293,7 +372,7 @@ export function DriverModal({ isOpen, onClose, driver }) {
                       value={formData.vehicleType}
                       onChange={handleChange}
                       className="w-full pl-11 pr-4 py-3 bg-slate-50/60 dark:bg-slate-800/60 border-2 border-slate-100 dark:border-slate-800 rounded-2xl focus:outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-brand-primary/60 focus:ring-4 focus:ring-brand-primary/10 transition-all text-xs md:text-sm font-semibold text-slate-800 dark:text-white"
-                      placeholder="e.g. Toyota Land Cruiser 4x4"
+                      placeholder={formData.driverType === 'Hotelbetreuung' ? 'Optional (e.g. None)' : 'e.g. Toyota Land Cruiser 4x4'}
                     />
                   </div>
                 </div>

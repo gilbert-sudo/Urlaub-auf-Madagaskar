@@ -23,6 +23,7 @@ import { toast } from 'sonner';
 import { DriverAgendaModal } from './DriverAgendaModal';
 import { TourAgendaModal } from './TourAgendaModal';
 import { DriverSelect } from './DriverSelect';
+import { getDriverType, getDriverTypeConfig, isTransferDriver, resolveDriverObject } from '../utils/driverHelpers';
 
 const DRIVER_PALETTES = [
   { bg: 'bg-stone-900 dark:bg-white', bar: '#1c1917', border: 'border-stone-800 dark:border-slate-600', text: 'text-stone-900 dark:text-white', light: 'bg-stone-100 dark:bg-slate-800' },
@@ -37,6 +38,19 @@ export function AssignedDriversManager({ trip, tripEvents = [] }) {
   
   // View mode switcher: 'cards' or 'timeline'
   const [viewMode, setViewMode] = useState('cards');
+  const [onlyTransfers, setOnlyTransfers] = useState(false);
+
+  const visibleTripEvents = useMemo(() => {
+    if (!onlyTransfers) return tripEvents;
+    return tripEvents.filter((event) => {
+      const driverObj = resolveDriverObject(event.driverId, drivers);
+      return isTransferDriver(driverObj);
+    });
+  }, [tripEvents, drivers, onlyTransfers]);
+
+  const transferEventsCount = useMemo(() => {
+    return tripEvents.filter((event) => isTransferDriver(resolveDriverObject(event.driverId, drivers))).length;
+  }, [tripEvents, drivers]);
 
   // Modal states
   const [isDriverSelectOpen, setIsDriverSelectOpen] = useState(false);
@@ -134,10 +148,9 @@ export function AssignedDriversManager({ trip, tripEvents = [] }) {
     if (!trip?.startDate || !trip?.endDate) return [];
     const tourStart = new Date(trip.startDate).getTime();
 
-    return tripEvents.map(event => {
-      const driverObj = (typeof event.driverId === 'object' && event.driverId)
-        ? event.driverId 
-        : drivers.find(d => d._id === (event.driverId?._id || event.driverId)) || { _id: event.driverId, name: 'Assigned Driver' };
+    return visibleTripEvents.map(event => {
+      const driverObj = resolveDriverObject(event.driverId, drivers) || { _id: event.driverId, name: 'Assigned Driver', driverType: 'Normal' };
+      const typeCfg = getDriverTypeConfig(driverObj);
       
       const driverId = driverObj._id || event.driverId;
       const paletteIdx = driverIndexMap.get(driverId) || 0;
@@ -155,6 +168,7 @@ export function AssignedDriversManager({ trip, tripEvents = [] }) {
       return {
         event,
         driver: driverObj,
+        typeCfg,
         palette,
         offsetDays,
         durationDays,
@@ -164,7 +178,7 @@ export function AssignedDriversManager({ trip, tripEvents = [] }) {
         isAfterTour: eventEnd > new Date(trip.endDate).getTime()
       };
     });
-  }, [tripEvents, drivers, trip, tourDuration, driverIndexMap]);
+  }, [visibleTripEvents, drivers, trip, tourDuration, driverIndexMap]);
 
   return (
     <div className="bg-white dark:bg-slate-900 rounded-[2.5rem] p-6 sm:p-8 shadow-sm border border-stone-200/80 dark:border-slate-800 mb-8 transition-all relative overflow-hidden">
@@ -190,6 +204,27 @@ export function AssignedDriversManager({ trip, tripEvents = [] }) {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          {/* Transfer Only Quick Filter */}
+          {tripEvents.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setOnlyTransfers((prev) => !prev)}
+              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-black transition-all ${
+                onlyTransfers
+                  ? 'bg-sky-600 text-white shadow-sm shadow-sky-600/25'
+                  : 'bg-stone-100 hover:bg-stone-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
+              }`}
+              title="Filter to Transfer drivers only"
+            >
+              <span>Transfer Only</span>
+              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                onlyTransfers ? 'bg-white text-sky-700' : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+              }`}>
+                {transferEventsCount}
+              </span>
+            </button>
+          )}
+
           {/* View Mode Switcher */}
           {tripEvents.length > 0 && (
             <div className="flex items-center p-1 bg-stone-100 dark:bg-slate-800 rounded-full border border-stone-200/60 dark:border-slate-700">
@@ -230,13 +265,26 @@ export function AssignedDriversManager({ trip, tripEvents = [] }) {
 
       {/* Main Content Area */}
       {tripEvents.length > 0 ? (
-        viewMode === 'cards' ? (
+        visibleTripEvents.length === 0 ? (
+          <div className="flex flex-col items-center justify-center py-10 px-4 bg-stone-50/70 dark:bg-slate-800/40 rounded-[2rem] text-center space-y-3">
+            <p className="text-sm font-black text-slate-700 dark:text-slate-200">
+              No Transfer drivers assigned to this tour yet.
+            </p>
+            <button
+              type="button"
+              onClick={() => setOnlyTransfers(false)}
+              className="px-4 py-2 rounded-full bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-xs font-bold"
+            >
+              Show All Assigned Drivers
+            </button>
+          </div>
+        ) : viewMode === 'cards' ? (
           /* Cards Grid View */
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-            {tripEvents.map(event => {
-              const driverObj = (typeof event.driverId === 'object' && event.driverId)
-                ? event.driverId 
-                : drivers.find(d => d._id === (event.driverId?._id || event.driverId)) || { _id: event.driverId, name: 'Driver' };
+            {visibleTripEvents.map(event => {
+              const driverObj = resolveDriverObject(event.driverId, drivers) || { _id: event.driverId, name: 'Driver', driverType: 'Normal' };
+              const typeCfg = getDriverTypeConfig(driverObj);
+              const TypeIcon = typeCfg.icon;
               const duration = Math.max(1, differenceInDays(new Date(event.end), new Date(event.start)) + 1);
 
               return (
@@ -270,8 +318,14 @@ export function AssignedDriversManager({ trip, tripEvents = [] }) {
                       )}
                     </div>
                     <div className="min-w-0">
-                      <div className="font-bold text-slate-900 dark:text-white truncate">{driverObj?.name}</div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400 font-semibold truncate">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <div className="font-bold text-slate-900 dark:text-white truncate">{driverObj?.name}</div>
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider shrink-0 ${typeCfg.solidBadgeClass}`}>
+                          <TypeIcon size={9} />
+                          {typeCfg.shortLabel}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 font-semibold truncate mt-0.5">
                         {event.title || 'Tour Driver'} • {duration}d
                       </div>
                     </div>
@@ -381,13 +435,13 @@ export function AssignedDriversManager({ trip, tripEvents = [] }) {
 
             {/* Visual Timeline Lanes */}
             <div className="space-y-3 pt-1">
-              {timelineData.map(({ event, driver, palette, durationDays, leftPercent, widthPercent }, idx) => (
+              {timelineData.map(({ event, driver, typeCfg, palette, durationDays, leftPercent, widthPercent }, idx) => (
                 <div 
                   key={event._id || idx}
                   className="p-3.5 bg-white dark:bg-slate-900 rounded-[1.5rem] border border-stone-200/60 dark:border-slate-800 shadow-2xs hover:shadow-xs transition-all"
                 >
                   <div className="flex items-center justify-between gap-2 mb-2.5">
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex items-center gap-2.5 flex-wrap">
                       <div className="w-7 h-7 rounded-full overflow-hidden bg-stone-200 dark:bg-slate-700 shrink-0 border border-white dark:border-slate-600 shadow-2xs">
                         {driver?.avatar ? (
                           <img src={driver.avatar} alt={driver.name} className="w-full h-full object-cover" />
@@ -397,11 +451,16 @@ export function AssignedDriversManager({ trip, tripEvents = [] }) {
                           </div>
                         )}
                       </div>
-                      <div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-black text-xs text-slate-900 dark:text-white">
                           {driver?.name}
                         </span>
-                        <span className="text-[11px] font-bold text-slate-400 dark:text-slate-500 ml-2">
+                        {typeCfg && (
+                          <span className={`px-1.5 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider ${typeCfg.solidBadgeClass}`}>
+                            {typeCfg.shortLabel}
+                          </span>
+                        )}
+                        <span className="text-[11px] font-bold text-slate-400 dark:text-slate-500">
                           ({format(new Date(event.start), 'MMM dd')} – {format(new Date(event.end), 'MMM dd')})
                         </span>
                       </div>
