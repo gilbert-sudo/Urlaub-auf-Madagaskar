@@ -1,5 +1,5 @@
 import React from 'react';
-import { Calendar, Users, Clock, Plane, MapPin, Navigation } from 'lucide-react';
+import { Calendar, Users, Clock, Plane, Car, Fuel, BedDouble, Utensils } from 'lucide-react';
 import { getTimeSlotConfig } from '../../utils/activityHelpers';
 
 export function DriverItineraryDoc({ data, isEditing }) {
@@ -11,6 +11,12 @@ export function DriverItineraryDoc({ data, isEditing }) {
     duration: "7 Tage",
     betreuung: "Deutschsprachige Betreuung",
     guests: "2 (Hochzeitsreise)",
+    mealPlan: "Bed & Breakfast",
+    logistics: {
+      location: "",
+      gasoil: "",
+      hotels: ""
+    },
     itinerary: [
       { id: 1, date: "04/09/2026", activity: "Ankunft in Antananarivo", hotel: "Relais des Plateaux", driver: "Transfer" },
       { id: 2, date: "05/09/2026", activity: "Antananarivo - Antsirabe", hotel: "Mahafaly Hotel", driver: "Location N°1" },
@@ -121,13 +127,54 @@ export function DriverItineraryDoc({ data, isEditing }) {
         </table>
       </div>
 
-      {/* Logistics Checklist */}
-      <div className="flex justify-between items-center bg-gray-50 p-6 rounded-2xl mb-10 border border-gray-200">
-        <div className="text-lg font-black text-gray-900">Bed & Breakfast</div>
-        <div className="flex gap-6 text-sm font-bold text-gray-600">
-          <div className="flex items-center gap-2"><MapPin className="w-4 h-4 text-gray-400"/> Location: ________</div>
-          <div className="flex items-center gap-2"><Navigation className="w-4 h-4 text-gray-400"/> Gasoil: ________</div>
-          <div className="flex items-center gap-2"><Users className="w-4 h-4 text-gray-400"/> Hotels: ________</div>
+      {/* Board & Driver Logistics Checklist */}
+      <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4 bg-gray-50 p-6 rounded-2xl mb-10 border border-gray-200">
+        <div className="flex items-center gap-2.5 shrink-0">
+          <div className="w-8 h-8 rounded-xl bg-amber-600 text-white flex items-center justify-center shrink-0">
+            <Utensils className="w-4 h-4" />
+          </div>
+          <div
+            className="text-lg font-black text-gray-900"
+            contentEditable={isEditing}
+            suppressContentEditableWarning
+          >
+            {docData.mealPlan || 'Bed & Breakfast'}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2.5 text-sm font-bold text-gray-600">
+          <div className="flex items-center gap-2">
+            <Car className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>Location:</span>
+            <span
+              className={docData.logistics?.location ? 'font-black text-gray-900' : 'text-gray-400 tracking-wider'}
+              contentEditable={isEditing}
+              suppressContentEditableWarning
+            >
+              {docData.logistics?.location || '________'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Fuel className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>Gasoil:</span>
+            <span
+              className={docData.logistics?.gasoil ? 'font-black text-gray-900' : 'text-gray-400 tracking-wider'}
+              contentEditable={isEditing}
+              suppressContentEditableWarning
+            >
+              {docData.logistics?.gasoil || '________'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <BedDouble className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>Hotels:</span>
+            <span
+              className={docData.logistics?.hotels ? 'font-black text-gray-900' : 'text-gray-400 tracking-wider'}
+              contentEditable={isEditing}
+              suppressContentEditableWarning
+            >
+              {docData.logistics?.hotels || '________'}
+            </span>
+          </div>
         </div>
       </div>
 

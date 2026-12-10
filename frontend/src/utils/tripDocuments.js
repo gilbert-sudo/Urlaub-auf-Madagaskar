@@ -10,6 +10,11 @@ import {
   groupItineraryStays,
   parseDayKeyLocal
 } from './itineraryStayHelpers';
+import {
+  resolveTripMealPlan,
+  getMealPlanFlags,
+  getDriverLogisticsForScope,
+} from './tripLogisticsHelpers';
 
 /**
  * Builds document data objects for ClientItineraryDoc, DriverItineraryDoc,
@@ -18,8 +23,23 @@ import {
 export function buildTripDocumentsData(trip, tripEvents = [], drivers = [], options = {}) {
   if (!trip) return null;
 
-  const { focusDriverId = null } = options;
+  const {
+    focusDriverId = null,
+    draftMealPlan = null,
+    draftDriverLogistics = null,
+  } = options;
   const uniqueDrivers = getUniqueTripDrivers(tripEvents, drivers);
+  const resolvedMealPlan = (typeof draftMealPlan === 'string' && draftMealPlan.trim())
+    ? draftMealPlan.trim()
+    : resolveTripMealPlan(trip);
+  const mealFlags = getMealPlanFlags(resolvedMealPlan);
+  const resolvedLogistics = draftDriverLogistics
+    ? {
+        location: typeof draftDriverLogistics.location === 'string' ? draftDriverLogistics.location.trim() : '',
+        gasoil: typeof draftDriverLogistics.gasoil === 'string' ? draftDriverLogistics.gasoil.trim() : '',
+        hotels: typeof draftDriverLogistics.hotels === 'string' ? draftDriverLogistics.hotels.trim() : '',
+      }
+    : getDriverLogisticsForScope(trip, focusDriverId);
 
   // Separate primary/normal tour leaders from transfer/hotelbetreuung for clean document headers
   const normalDrivers = uniqueDrivers.filter((d) => d.driverType === 'Normal');
@@ -84,6 +104,7 @@ export function buildTripDocumentsData(trip, tripEvents = [], drivers = [], opti
     driver: allDriverLabels.length > 0 ? allDriverLabels.join(', ') : 'TBD',
     duration: `${trip.duration} Tage`,
     guests: `${(trip.client?.paxAdults || 0) + (trip.client?.paxChildren || 0)} (${trip.guestType || 'Standard'})`,
+    mealPlan: resolvedMealPlan,
     price: trip.totalPrice !== undefined && trip.totalPrice !== null ? `${trip.totalPrice} €` : 'Auf Anfrage',
     itinerary: baseItineraryRows.map((row) => ({
       ...row,
@@ -107,6 +128,12 @@ export function buildTripDocumentsData(trip, tripEvents = [], drivers = [], opti
       ? formatDriverNameWithType(focusedDriverEntry.driver)
       : formattedClientDoc.driver,
     betreuung: 'Deutschsprachige Betreuung',
+    mealPlan: resolvedMealPlan,
+    logistics: {
+      location: resolvedLogistics.location,
+      gasoil: resolvedLogistics.gasoil,
+      hotels: resolvedLogistics.hotels,
+    },
     itinerary: (driverDocRows.length > 0 ? driverDocRows : baseItineraryRows).map((row) => {
       const driverPart = row.scheduledDriverText;
       const locPart = row.locationDetails;
@@ -151,6 +178,20 @@ export function buildTripDocumentsData(trip, tripEvents = [], drivers = [], opti
     const reservationLine = `${clientLabel} - ${paxCount} Pax - ${dateRangeLine} - 1 chambre standard`;
 
     if (!reservationByHotelMap.has(hotelKey)) {
+      const reservationTags = [];
+      const addUniqueTag = (val) => {
+        if (!val || typeof val !== 'string') return;
+        const trimmed = val.trim();
+        if (!trimmed) return;
+        if (!reservationTags.some((t) => t.toLowerCase() === trimmed.toLowerCase())) {
+          reservationTags.push(trimmed);
+        }
+      };
+      if (trip.guestType && trip.guestType.toLowerCase() !== 'standard') {
+        addUniqueTag(trip.guestType);
+      }
+      addUniqueTag(resolvedMealPlan);
+
       reservationByHotelMap.set(hotelKey, {
         id: reservationByHotelMap.size + 1,
         hotel: stay.hotelName,
@@ -158,7 +199,7 @@ export function buildTripDocumentsData(trip, tripEvents = [], drivers = [], opti
         instruction:
           'Pouvez-vous confirmer par retour de mail + envoyer la facture au tarif agence la réservation suivante:',
         reservations: [reservationLine],
-        tags: [trip.guestType || 'Bed & Breakfast', 'Bed & Breakfast'],
+        tags: reservationTags,
       });
     } else {
       reservationByHotelMap.get(hotelKey).reservations.push(reservationLine);
@@ -209,12 +250,7 @@ export function buildTripDocumentsData(trip, tripEvents = [], drivers = [], opti
       triple: '',
       family: '',
     },
-    meals: {
-      type: 'Bed & Breakfast',
-      breakfast: 'OUI',
-      lunch: 'NON',
-      dinner: 'NON',
-    },
+    meals: mealFlags,
     particularities: trip.guestType || '',
     signatures: {
       director: 'Klaus Konnerth',

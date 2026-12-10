@@ -11,6 +11,7 @@ export function ClientItineraryDoc({ data, isEditing }) {
     driver: "Aina",
     duration: "10 Tage",
     guests: "2 (Hochzeitsreise)",
+    mealPlan: "Bed & Breakfast",
     price: "2270 €",
     itinerary: [
       { id: 1, date: "04/09/2026", activity: "Ankunft in Antananarivo", hotel: "Relais des Plateaux", driver: "Transfer" },
@@ -140,9 +141,9 @@ export function ClientItineraryDoc({ data, isEditing }) {
         </table>
       </div>
 
-      {/* Pricing & Bed and Breakfast */}
+      {/* Pricing & Meal Plan */}
       <div className="flex justify-between items-center bg-brand-primary/5 p-6 rounded-2xl mb-10 border border-brand-primary/10">
-        <div className="text-lg font-black text-gray-900" contentEditable={isEditing} suppressContentEditableWarning>Bed & Breakfast</div>
+        <div className="text-lg font-black text-gray-900" contentEditable={isEditing} suppressContentEditableWarning>{docData.mealPlan || 'Bed & Breakfast'}</div>
         <div className="text-lg font-bold text-gray-700">
           Preis laut Beschreibung: <span className="text-brand-primary font-black ml-2 text-2xl" contentEditable={isEditing} suppressContentEditableWarning>{docData.price}</span>
         </div>

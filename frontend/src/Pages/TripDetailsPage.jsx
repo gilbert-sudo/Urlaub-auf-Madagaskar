@@ -24,6 +24,7 @@ import { GoogleMap, useJsApiLoader, MarkerF, InfoWindowF, PolylineF, OverlayView
 import { ItineraryManager } from '../Components/ItineraryManager';
 import { InclusionsExclusionsManager } from '../Components/InclusionsExclusionsManager';
 import { AssignedDriversManager } from '../Components/AssignedDriversManager';
+import { DriverLogisticsManager } from '../Components/DriverLogisticsManager';
 import { FlightInformationManager } from '../Components/FlightInformationManager';
 import { DateRangePicker } from '../Components/DateRangePicker';
 import { TripDatesDisplayer } from '../Components/TripDatesDisplayer';
@@ -94,6 +95,7 @@ export function TripDetailsPage() {
   const [isTourAgendaOpen, setIsTourAgendaOpen] = useState(false);
   const [selectedDriverForAgenda, setSelectedDriverForAgenda] = useState(null);
   const [driverDocFocusId, setDriverDocFocusId] = useState(null);
+  const [logisticsDraft, setLogisticsDraft] = useState(null);
   const [isPriceModalOpen, setIsPriceModalOpen] = useState(false);
   const [priceDraft, setPriceDraft] = useState('');
   const [isSavingPrice, setIsSavingPrice] = useState(false);
@@ -688,8 +690,15 @@ export function TripDetailsPage() {
   ];
 
   // Build all document data linked live to scheduled driver events (DriverEvent)
+  const activeDraftMatchesScope =
+    activeTab === 'driver' &&
+    logisticsDraft &&
+    String(logisticsDraft.focusDriverId || '') === String(driverDocFocusId || '');
+
   const tripDocuments = buildTripDocumentsData(trip, tripEvents, drivers, {
-    focusDriverId: driverDocFocusId
+    focusDriverId: driverDocFocusId,
+    draftMealPlan: activeDraftMatchesScope ? logisticsDraft.mealPlan : null,
+    draftDriverLogistics: activeDraftMatchesScope ? logisticsDraft.logistics : null,
   });
   const {
     uniqueDrivers = [],
@@ -1409,6 +1418,9 @@ export function TripDetailsPage() {
 
           {/* Assigned Drivers Section */}
         <AssignedDriversManager trip={trip} tripEvents={tripEvents} />
+
+        {/* Board & Driver Logistics Section */}
+        <DriverLogisticsManager trip={trip} tripEvents={tripEvents} drivers={drivers} variant="card" />
         
         {/* Editable Inclusions & Exclusions */}
         <InclusionsExclusionsManager trip={trip} />
@@ -1461,6 +1473,18 @@ export function TripDetailsPage() {
                 })}
               </div>
             </div>
+          )}
+
+          {/* Live Board & Driver Logistics Controls for "Planung für Fahrer" */}
+          {activeTab === 'driver' && (
+            <DriverLogisticsManager
+              trip={trip}
+              tripEvents={tripEvents}
+              drivers={drivers}
+              variant="bar"
+              focusDriverId={driverDocFocusId}
+              onDraftChange={setLogisticsDraft}
+            />
           )}
 
           <div className="bg-stone-100/70 dark:bg-slate-900/50 p-6 md:p-8 rounded-[2.5rem] border border-stone-200/80 dark:border-slate-800 overflow-x-auto shadow-inner relative flex justify-center">

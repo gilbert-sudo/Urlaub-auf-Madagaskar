@@ -58,6 +58,47 @@ const sanitizeTripData = (data) => {
     }
     sanitized.flights = flights;
   }
+  if (sanitized.mealPlan !== undefined) {
+    sanitized.mealPlan = typeof sanitized.mealPlan === 'string' ? sanitized.mealPlan.trim() : '';
+  }
+  if (sanitized.driverLogistics && typeof sanitized.driverLogistics === 'object') {
+    const raw = sanitized.driverLogistics;
+    const cleanedByDriver = [];
+    const seenDriverIds = new Set();
+
+    if (Array.isArray(raw.byDriver)) {
+      for (const entry of raw.byDriver) {
+        if (!entry || typeof entry !== 'object') continue;
+        const rawId = typeof entry.driverId === 'object' && entry.driverId?._id
+          ? entry.driverId._id
+          : entry.driverId;
+        const driverIdStr = rawId ? String(rawId) : '';
+        if (!/^[a-fA-F0-9]{24}$/.test(driverIdStr) || seenDriverIds.has(driverIdStr)) continue;
+
+        const location = typeof entry.location === 'string' ? entry.location.trim() : '';
+        const gasoil = typeof entry.gasoil === 'string' ? entry.gasoil.trim() : '';
+        const hotels = typeof entry.hotels === 'string' ? entry.hotels.trim() : '';
+
+        // Only keep per-driver entries that have at least one value set
+        if (!location && !gasoil && !hotels) continue;
+
+        seenDriverIds.add(driverIdStr);
+        cleanedByDriver.push({
+          driverId: driverIdStr,
+          location,
+          gasoil,
+          hotels
+        });
+      }
+    }
+
+    sanitized.driverLogistics = {
+      location: typeof raw.location === 'string' ? raw.location.trim() : '',
+      gasoil: typeof raw.gasoil === 'string' ? raw.gasoil.trim() : '',
+      hotels: typeof raw.hotels === 'string' ? raw.hotels.trim() : '',
+      byDriver: cleanedByDriver
+    };
+  }
   return sanitized;
 };
 
@@ -228,6 +269,7 @@ exports.getSharedTrip = async (req, res) => {
       .sort({ start: 1 });
 
     const tripObj = trip.toObject();
+    delete tripObj.driverLogistics; // Keep internal driver expense/logistics private from client share links
     tripObj.driverEvents = driverEvents;
     
     res.json(tripObj);

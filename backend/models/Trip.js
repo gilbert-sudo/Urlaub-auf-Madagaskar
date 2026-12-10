@@ -1,5 +1,12 @@
 const mongoose = require('mongoose');
 
+const driverLogisticsEntrySchema = new mongoose.Schema({
+  driverId: { type: mongoose.Schema.Types.ObjectId, ref: 'Driver', required: true },
+  location: { type: String, trim: true, default: '' }, // Vehicle rental (Location de voiture)
+  gasoil: { type: String, trim: true, default: '' },   // Diesel / Fuel budget
+  hotels: { type: String, trim: true, default: '' }    // Driver accommodation / hotel budget
+}, { _id: false });
+
 const tripSchema = new mongoose.Schema({
   title: { type: String, required: true },
   client: { type: mongoose.Schema.Types.ObjectId, ref: 'Client' },
@@ -7,6 +14,7 @@ const tripSchema = new mongoose.Schema({
   startDate: { type: Date },
   endDate: { type: Date },
   guestType: { type: String }, // e.g., Honeymoon
+  mealPlan: { type: String, trim: true, default: '' }, // e.g., Bed & Breakfast, Half Board, Full Board, Room Only
   totalPrice: { type: Number },
   status: { type: String, enum: ['Inquiry', 'Proposal', 'Booked', 'Active', 'Completed'], default: 'Inquiry' },
   itinerary: [{ type: mongoose.Schema.Types.ObjectId, ref: 'ItineraryItem' }],
@@ -14,6 +22,12 @@ const tripSchema = new mongoose.Schema({
   flights: {
     arrival: { date: Date, flightNumber: String, details: String },
     departure: { date: Date, flightNumber: String, details: String }
+  },
+  driverLogistics: {
+    location: { type: String, trim: true, default: '' },
+    gasoil: { type: String, trim: true, default: '' },
+    hotels: { type: String, trim: true, default: '' },
+    byDriver: { type: [driverLogisticsEntrySchema], default: [] }
   },
   inclusions: [String],
   exclusions: [String],
