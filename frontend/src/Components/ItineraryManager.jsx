@@ -16,6 +16,13 @@ import {
   getScheduledDriversForDay,
   parseDayKeyToLocalDate
 } from '../utils/driverHelpers';
+import {
+  buildDayStayLookupMap,
+  addDaysToKey,
+  formatLocalDayKey,
+  resolveHotelObject,
+  getHotelId
+} from '../utils/itineraryStayHelpers';
 import { DatePicker } from './DatePicker';
 import { HotelSelect } from './HotelSelect';
 import { DriverSelect } from './DriverSelect';
@@ -94,15 +101,16 @@ export function ItineraryManager({ trip }) {
     if (trip && trip.itinerary) {
       dispatch(setItinerary(trip.itinerary.map(day => ({
         dayNumber: day.dayNumber,
-        date: day.date ? new Date(day.date).toISOString().split('T')[0] : '',
+        date: day.date ? formatLocalDayKey(day.date) : '',
         activities: day.activities || '',
         activityItems: normalizeDayActivities(day),
         hotel: day.hotel?._id || day.hotel || '',
+        stayGroupId: day.stayGroupId || '',
         locationDetails: day.locationDetails || '',
         coordinates: day.coordinates || { lat: -18.8792, lng: 47.5079 }
       }))));
     } else {
-      dispatch(setItinerary([{ dayNumber: 1, date: '', activities: '', activityItems: [], hotel: '', locationDetails: '', coordinates: { lat: -18.8792, lng: 47.5079 } }]));
+      dispatch(setItinerary([{ dayNumber: 1, date: '', activities: '', activityItems: [], hotel: '', stayGroupId: '', locationDetails: '', coordinates: { lat: -18.8792, lng: 47.5079 } }]));
     }
   }, [trip, dispatch]);
 
@@ -135,12 +143,15 @@ export function ItineraryManager({ trip }) {
   };
 
   const addItineraryDay = () => {
+    const lastDay = itinerary[itinerary.length - 1];
+    const nextDate = lastDay?.date ? addDaysToKey(lastDay.date, 1) : '';
     dispatch(addDay({
       dayNumber: itinerary.length + 1, 
-      date: '', 
+      date: nextDate, 
       activities: '', 
       activityItems: [],
       hotel: '', 
+      stayGroupId: '',
       locationDetails: '', 
       coordinates: { lat: -18.8792, lng: 47.5079 }
     }));
@@ -154,6 +165,56 @@ export function ItineraryManager({ trip }) {
         });
       }
     }, 100);
+  };
+
+  // Add one extra consecutive day staying at the exact same hotel as the active day
+  const handleStayOneMoreDayHere = () => {
+    if (!activeDay) return;
+    const hotelId = getHotelId(activeDay.hotel);
+    const hotelObj = resolveHotelObject(activeDay.hotel, hotels);
+    const baseDateKey = activeDay.date || activeDayKey || '';
+    const nextDateKey = baseDateKey ? addDaysToKey(baseDateKey, 1) : '';
+
+    // Check if the next day already exists in the itinerary with that exact date
+    if (nextDateKey) {
+      const existingNextIdx = itinerary.findIndex((d, idx) => idx !== activeDayIndex && formatLocalDayKey(d.date) === nextDateKey);
+      if (existingNextIdx !== -1) {
+        dispatch(updateDay({
+          index: existingNextIdx,
+          data: {
+            hotel: hotelId,
+            coordinates: activeDay.coordinates || hotelObj?.coordinates || { lat: -18.8792, lng: 47.5079 },
+            locationDetails: itinerary[existingNextIdx].locationDetails || (hotelObj ? formatStopLocation(hotelObj) : activeDay.locationDetails || '')
+          }
+        }));
+        dispatch(setActiveDayIndex(existingNextIdx));
+        toast.success(`Extended ${hotelObj?.name || 'hotel'} stay onto Day ${itinerary[existingNextIdx].dayNumber}`);
+        return;
+      }
+    }
+
+    // Insert a brand new consecutive day right after the active day (keeping sequential day numbers)
+    const newDayEntry = {
+      dayNumber: (activeDayIndex ?? itinerary.length - 1) + 2,
+      date: nextDateKey,
+      activities: '',
+      activityItems: [],
+      hotel: hotelId,
+      stayGroupId: '',
+      locationDetails: hotelObj ? formatStopLocation(hotelObj) : (activeDay.locationDetails || ''),
+      coordinates: activeDay.coordinates || hotelObj?.coordinates || { lat: -18.8792, lng: 47.5079 }
+    };
+
+    const insertAt = (activeDayIndex ?? itinerary.length - 1) + 1;
+    const nextList = [
+      ...itinerary.slice(0, insertAt),
+      newDayEntry,
+      ...itinerary.slice(insertAt)
+    ].map((d, idx) => ({ ...d, dayNumber: idx + 1 }));
+
+    dispatch(setItinerary(nextList));
+    dispatch(setActiveDayIndex(insertAt));
+    toast.success(`Added extra day at ${hotelObj?.name || 'the same hotel'} (remember to save itinerary)`);
   };
 
   const removeItineraryDay = (index) => {
@@ -201,6 +262,16 @@ export function ItineraryManager({ trip }) {
   const activeDayDrivers = useMemo(() => {
     return getScheduledDriversForDay(activeDayKey, tripEvents, drivers);
   }, [activeDayKey, tripEvents, drivers]);
+
+  const dayStayLookupMap = useMemo(() => {
+    return buildDayStayLookupMap(itinerary, hotels, trip?.startDate);
+  }, [itinerary, hotels, trip?.startDate]);
+
+  const activeDayStayInfo = activeDayIndex !== null ? dayStayLookupMap.get(activeDayIndex) : null;
+  const previousDayObj = activeDayIndex > 0 ? itinerary[activeDayIndex - 1] : null;
+  const previousDayHotelObj = previousDayObj?.hotel
+    ? resolveHotelObject(previousDayObj.hotel, hotels)
+    : null;
 
   const openQuickAssignForActiveDay = () => {
     const defaultDate = activeDayKey || (trip?.startDate ? new Date(trip.startDate).toISOString().split('T')[0] : new Date().toISOString().split('T')[0]);
@@ -349,12 +420,24 @@ export function ItineraryManager({ trip }) {
                            )}
                            
                            {/* Hotel/Accommodation indicator */}
-                           {(day.hotel?.name || day.hotel) && (
-                             <div className={`text-[10px] mt-3 flex items-center gap-1.5 font-bold ${isActive ? 'text-gray-500' : 'text-gray-400'}`}>
-                                <div className={`w-1.5 h-1.5 rounded-full ${isActive ? 'bg-brand-primary' : 'bg-gray-300'}`}></div> 
-                                <span className="line-clamp-1 truncate">{hotels.find(h => h._id === (day.hotel?._id || day.hotel))?.name || day.hotel?.name || (typeof day.hotel === 'string' && day.hotel.length === 24 ? 'Hotel Selected' : day.hotel)}</span>
-                             </div>
-                           )}
+                           {(day.hotel?.name || day.hotel) && (() => {
+                             const stayInfo = dayStayLookupMap.get(index);
+                             return (
+                               <div className={`text-[10px] mt-3 flex items-center justify-between gap-1.5 font-bold ${isActive ? 'text-gray-500' : 'text-gray-400'}`}>
+                                 <div className="flex items-center gap-1.5 min-w-0">
+                                   <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${isActive ? 'bg-brand-primary' : 'bg-gray-300'}`}></div> 
+                                   <span className="line-clamp-1 truncate">{hotels.find(h => h._id === (day.hotel?._id || day.hotel))?.name || day.hotel?.name || (typeof day.hotel === 'string' && day.hotel.length === 24 ? 'Hotel Selected' : day.hotel)}</span>
+                                 </div>
+                                 {stayInfo?.isMultiDay && (
+                                   <span className={`px-1.5 py-0.5 rounded-md text-[9px] font-black shrink-0 ${
+                                     isActive ? 'bg-amber-600 text-white' : 'bg-stone-800 text-amber-300'
+                                   }`}>
+                                     {stayInfo.nightIndex}/{stayInfo.totalNights}d
+                                   </span>
+                                 )}
+                               </div>
+                             );
+                           })()}
 
                            {/* Linked Driver Schedule Pills */}
                            <div className="mt-2 flex flex-wrap gap-1">
@@ -481,12 +564,43 @@ export function ItineraryManager({ trip }) {
                        </div>
                        
                        <div className="space-y-3.5 p-4 rounded-[1.25rem] bg-gray-50/50 border border-gray-100 h-full flex flex-col justify-between">
-                          <div className="bg-white p-1.5 rounded-xl shadow-sm border border-gray-100">
+                          <div className="bg-white p-2.5 rounded-xl shadow-sm border border-gray-100 space-y-2">
                             <HotelSelect
                               label="Accommodation"
                               value={activeDay.hotel} 
                               onChange={(hotelId, hotelObj) => handleHotelChange(hotelId, hotelObj)} 
                             />
+
+                            {/* Multi-Day Stay Status & Same-Hotel Quick Actions */}
+                            <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
+                              {activeDayStayInfo?.isMultiDay ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-600 text-white text-[10px] font-black">
+                                  <Bed size={11} />
+                                  Day {activeDayStayInfo.nightIndex} of {activeDayStayInfo.totalNights} at same hotel
+                                </span>
+                              ) : previousDayHotelObj && getHotelId(previousDayObj?.hotel) !== getHotelId(activeDay.hotel) ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleHotelChange(previousDayHotelObj._id, previousDayHotelObj)}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900 hover:bg-brand-primary text-white text-[10px] font-black transition-colors max-w-full"
+                                  title={`Stay in the same hotel as Day ${previousDayObj.dayNumber}`}
+                                >
+                                  <Bed size={11} className="text-amber-400 shrink-0" />
+                                  <span className="truncate">Same as Day {previousDayObj.dayNumber}: {previousDayHotelObj.name}</span>
+                                </button>
+                              ) : <span />}
+
+                              {activeDay.hotel && (
+                                <button
+                                  type="button"
+                                  onClick={handleStayOneMoreDayHere}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-black transition-colors shrink-0"
+                                  title="Add another consecutive day staying at this exact same hotel"
+                                >
+                                  <Plus size={11} strokeWidth={3} /> Stay +1 Day Here
+                                </button>
+                              )}
+                            </div>
                           </div>
 
                           {/* Live Linked Driver Schedule for Active Day */}

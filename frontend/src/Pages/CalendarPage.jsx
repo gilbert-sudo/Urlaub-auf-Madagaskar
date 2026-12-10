@@ -39,6 +39,11 @@ import {
   parseDayKeyToLocalDate,
   getScheduledDriversForDay
 } from '../utils/driverHelpers';
+import {
+  groupItineraryStays,
+  parseDayKeyLocal,
+  parseDayKeyEndOfDay
+} from '../utils/itineraryStayHelpers';
 
 const parseLocalDate = (d) => {
   if (!d) return new Date();
@@ -129,55 +134,64 @@ export function CalendarPage() {
     return trips.filter(trip => trip.startDate && trip.endDate);
   }, [trips]);
 
-  // Extract all daily itinerary stop events from scheduled tours
+  // Extract all daily itinerary stops & multi-day hotel stays from scheduled tours
   const stopEvents = useMemo(() => {
     const list = [];
     scheduledTrips.forEach(trip => {
-      if (Array.isArray(trip.itinerary)) {
-        trip.itinerary.forEach((item, idx) => {
-          let itemDate = null;
-          if (item?.date) {
-            itemDate = parseLocalDate(item.date);
-          } else if (trip.startDate) {
-            const dayOffset = (item?.dayNumber || (idx + 1)) - 1;
-            const tStart = parseLocalDate(trip.startDate);
-            itemDate = new Date(tStart.getFullYear(), tStart.getMonth(), tStart.getDate() + dayOffset);
-          }
+      if (Array.isArray(trip.itinerary) && trip.itinerary.length > 0) {
+        const stays = groupItineraryStays(trip.itinerary, [], {
+          tripStartDate: trip.startDate,
+          allowFallbackDate: true
+        });
 
-          if (itemDate && !isNaN(itemDate.getTime())) {
-            const dayNum = item.dayNumber || (idx + 1);
-            const hotelName = typeof item.hotel === 'object' && item.hotel?.name 
-              ? item.hotel.name 
-              : (typeof item.hotel === 'string' ? item.hotel : '');
-            const hotelCity = typeof item.hotel === 'object' && item.hotel?.city 
-              ? item.hotel.city 
-              : '';
-            const locationName = item.locationDetails || (hotelName ? `Hotel: ${hotelName}` : '') || item.activities || `Day ${dayNum} Stop`;
+        stays.forEach((stay) => {
+          if (!stay.hasDate || !stay.startKey) return;
+          const sDate = parseDayKeyLocal(stay.startKey);
+          const eDate = parseDayKeyEndOfDay(stay.endKey || stay.startKey);
+          if (!sDate || isNaN(sDate.getTime())) return;
 
-            list.push({
-              id: `stop-${trip._id}-${item._id || idx}`,
-              _id: `stop-${trip._id}-${item._id || idx}`,
-              title: `D${dayNum}: ${locationName} (${trip.title})`,
-              displayTitle: `D${dayNum}: ${locationName}`,
-              start: startOfDay(itemDate),
-              end: endOfDay(itemDate),
-              allDay: true,
-              icon: <MapPin size={12} className="shrink-0 text-amber-950 dark:text-amber-900" />,
-              isReadOnly: true,
-              priority: 20, // Row priority: stops sit under tours and driver shifts
-              color: '#fbbf24',
-              resource: {
-                type: 'itinerary_stop',
-                data: item,
-                trip,
-                dayNumber: dayNum,
-                locationName,
-                hotelName,
-                hotelCity,
-                hotelObj: typeof item.hotel === 'object' ? item.hotel : null
-              }
-            });
-          }
+          const firstItem = stay.days[0]?.item || {};
+          const hotelObj = stay.hotelObj;
+          const hotelName = stay.hotelName || '';
+          const hotelCity = hotelObj?.city || hotelObj?.location || '';
+          const locationName = stay.isMultiDay
+            ? (hotelName || stay.locationDetails || stay.displayName)
+            : (firstItem.locationDetails || (hotelName ? `Hotel: ${hotelName}` : '') || firstItem.activities || `Day ${stay.startDayNumber} Stop`);
+
+          const label = stay.isMultiDay
+            ? `${stay.dayRangeLabel}: ${locationName} (${stay.dayCount}d)`
+            : `${stay.dayRangeLabel}: ${locationName}`;
+
+          list.push({
+            id: `stop-${trip._id}-${stay.id}`,
+            _id: `stop-${trip._id}-${stay.id}`,
+            title: `${label} (${trip.title})`,
+            displayTitle: label,
+            start: startOfDay(sDate),
+            end: endOfDay(eDate || sDate),
+            allDay: true,
+            isMultiDay: stay.isMultiDay,
+            icon: stay.isMultiDay
+              ? <Building2 size={12} className="shrink-0 text-white" />
+              : <MapPin size={12} className="shrink-0 text-amber-950 dark:text-amber-900" />,
+            isReadOnly: true,
+            priority: 20, // Row priority: stops sit under tours and driver shifts
+            color: stay.isMultiDay ? '#d97706' : '#fbbf24',
+            resource: {
+              type: 'itinerary_stop',
+              data: firstItem,
+              stay,
+              trip,
+              dayNumber: stay.startDayNumber,
+              dayRangeLabel: stay.dayRangeLabel,
+              dayCount: stay.dayCount,
+              isMultiDay: stay.isMultiDay,
+              locationName,
+              hotelName,
+              hotelCity,
+              hotelObj
+            }
+          });
         });
       }
     });
@@ -343,8 +357,26 @@ export function CalendarPage() {
       };
     }
 
-    // 3. Daily Itinerary Stop: Sunflower Gold pill
+    // 3. Daily Itinerary Stop / Multi-Day Hotel Stay
     if (event.resource?.type === 'itinerary_stop') {
+      if (event.isMultiDay) {
+        return {
+          style: {
+            backgroundColor: '#d97706',
+            borderRadius: '6px',
+            opacity: 1,
+            color: '#ffffff',
+            fontWeight: '900',
+            fontSize: '11px',
+            border: '1.5px solid #b45309',
+            boxShadow: '0 2px 8px rgba(180, 83, 9, 0.35)',
+            display: 'block',
+            boxSizing: 'border-box',
+            cursor: 'pointer',
+            zIndex: 16
+          }
+        };
+      }
       return {
         style: {
           backgroundColor: '#fbbf24',
@@ -614,7 +646,9 @@ export function CalendarPage() {
                       {selectedEvent.resource?.type === 'tour' 
                         ? 'Tour Schedule' 
                         : selectedEvent.resource?.type === 'itinerary_stop'
-                        ? `Itinerary Stop • Day ${selectedEvent.resource.dayNumber}`
+                        ? (selectedEvent.resource.isMultiDay
+                            ? `Hotel Stay • ${selectedEvent.resource.dayRangeLabel} (${selectedEvent.resource.dayCount}d)`
+                            : `Itinerary Stop • Day ${selectedEvent.resource.dayNumber}`)
                         : 'Driver Assignment'}
                     </span>
                     {selectedEvent.resource?.type === 'tour' && selectedEvent.resource?.data?.status && (
@@ -645,10 +679,12 @@ export function CalendarPage() {
                 </div>
                 <div>
                   <div className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
-                    {selectedEvent.resource?.type === 'itinerary_stop' ? 'Stop Date' : 'Schedule Dates'}
+                    {selectedEvent.resource?.type === 'itinerary_stop'
+                      ? (selectedEvent.resource.isMultiDay ? 'Hotel Stay Dates' : 'Stop Date')
+                      : 'Schedule Dates'}
                   </div>
                   <div className="text-xs sm:text-sm font-black text-slate-800 dark:text-slate-100 mt-0.5">
-                    {selectedEvent.resource?.type === 'itinerary_stop' ? (
+                    {selectedEvent.resource?.type === 'itinerary_stop' && !selectedEvent.resource.isMultiDay ? (
                       format(new Date(selectedEvent.start), 'EEEE, MMMM d, yyyy')
                     ) : (
                       `${format(new Date(selectedEvent.start), 'MMM d, yyyy')} → ${format(new Date(selectedEvent.end), 'MMM d, yyyy')}`
@@ -657,8 +693,10 @@ export function CalendarPage() {
                 </div>
               </div>
               {selectedEvent.resource?.type === 'itinerary_stop' ? (
-                <div className="bg-amber-400 text-amber-950 text-xs font-black px-3 py-1 rounded-full shadow-2xs">
-                  Day {selectedEvent.resource.dayNumber}
+                <div className={`${selectedEvent.resource.isMultiDay ? 'bg-amber-600 text-white' : 'bg-amber-400 text-amber-950'} text-xs font-black px-3 py-1 rounded-full shadow-2xs`}>
+                  {selectedEvent.resource.isMultiDay
+                    ? `${selectedEvent.resource.dayCount} days / nights`
+                    : `Day ${selectedEvent.resource.dayNumber}`}
                 </div>
               ) : (
                 <div className="bg-brand-primary/10 text-brand-primary dark:bg-brand-primary/20 dark:text-brand-300 text-xs font-black px-3 py-1 rounded-full">
@@ -761,8 +799,52 @@ export function CalendarPage() {
                   )}
                 </div>
 
-                {/* Activities if available */}
+                {/* Activities if available (single-day or multi-day breakdown) */}
                 {(() => {
+                  const stayDays = selectedEvent.resource.stay?.days || [{ item: selectedEvent.resource.data, dayNumber: selectedEvent.resource.dayNumber, dayKey: toCalendarDayKey(selectedEvent.start) }];
+                  const hasAnyActs = stayDays.some((entry) => normalizeDayActivities(entry.item).length > 0);
+                  if (!hasAnyActs) return null;
+
+                  if (selectedEvent.resource.isMultiDay) {
+                    return (
+                      <div className="p-3.5 rounded-2xl bg-slate-50/70 dark:bg-slate-900/30 border border-slate-100 dark:border-slate-800 space-y-2.5 max-h-48 overflow-y-auto custom-scrollbar">
+                        <div className="text-[10px] font-bold text-slate-400 uppercase">Daily Activities During Stay</div>
+                        {stayDays.map((entry, eIdx) => {
+                          const dayActs = normalizeDayActivities(entry.item);
+                          return (
+                            <div key={eIdx} className="space-y-1">
+                              <div className="text-[10px] font-black text-amber-700 dark:text-amber-400 uppercase">
+                                Day {entry.dayNumber} {entry.dayKey ? `• ${format(parseDayKeyLocal(entry.dayKey), 'MMM d')}` : ''}
+                              </div>
+                              {dayActs.length > 0 ? (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {dayActs.map((act, aIdx) => {
+                                    const catCfg = getCategoryConfig(act.category, act.title);
+                                    const slotCfg = act.timeSlot ? getTimeSlotConfig(act.timeSlot) : null;
+                                    return (
+                                      <span
+                                        key={aIdx}
+                                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-stone-900 text-white dark:bg-white dark:text-stone-900 text-[11px] font-bold max-w-full"
+                                      >
+                                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${catCfg.dotClass}`} />
+                                        {slotCfg && (
+                                          <span className="text-[9px] font-black uppercase opacity-80">{act.timeSlot} ·</span>
+                                        )}
+                                        <span className="truncate">{act.title}</span>
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              ) : (
+                                <p className="text-[11px] italic text-slate-400">Leisure day at hotel</p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  }
+
                   const modalActs = normalizeDayActivities(selectedEvent.resource.data);
                   if (modalActs.length === 0) return null;
                   return (
@@ -790,21 +872,31 @@ export function CalendarPage() {
                   );
                 })()}
 
-                {/* Linked Scheduled Driver(s) for This Itinerary Stop Day */}
+                {/* Linked Scheduled Driver(s) for This Itinerary Stop / Stay */}
                 {(() => {
                   const stopTripId = selectedEvent.resource.trip?._id;
-                  const stopDayKey = toCalendarDayKey(selectedEvent.start);
                   const tripSpecificEvents = driverEvents.filter((ev) => {
                     const evTripId = typeof ev.tripId === 'object' ? ev.tripId?._id : ev.tripId;
                     return stopTripId && evTripId && String(evTripId) === String(stopTripId);
                   });
-                  const dayDrivers = getScheduledDriversForDay(stopDayKey, tripSpecificEvents, drivers);
+
+                  const stayDays = selectedEvent.resource.stay?.days || [{ dayKey: toCalendarDayKey(selectedEvent.start) }];
+                  const driverMatchMap = new Map();
+                  stayDays.forEach((entry) => {
+                    const dk = entry.dayKey || toCalendarDayKey(selectedEvent.start);
+                    getScheduledDriversForDay(dk, tripSpecificEvents, drivers).forEach((m) => {
+                      if (!driverMatchMap.has(m.event._id)) driverMatchMap.set(m.event._id, m);
+                    });
+                  });
+                  const dayDrivers = Array.from(driverMatchMap.values());
 
                   return (
                     <div className="p-3.5 rounded-2xl bg-slate-50/70 dark:bg-slate-900/30 border border-slate-100 dark:border-slate-800 space-y-2">
                       <div className="text-[10px] font-bold text-slate-400 uppercase flex items-center gap-1.5">
                         <Car size={12} className="text-brand-primary" />
-                        <span>Scheduled Driver(s) on Day {selectedEvent.resource.dayNumber}</span>
+                        <span>
+                          Scheduled Driver(s) {selectedEvent.resource.isMultiDay ? `(${selectedEvent.resource.dayRangeLabel})` : `on Day ${selectedEvent.resource.dayNumber}`}
+                        </span>
                       </div>
                       {dayDrivers.length > 0 ? (
                         <div className="space-y-1.5">

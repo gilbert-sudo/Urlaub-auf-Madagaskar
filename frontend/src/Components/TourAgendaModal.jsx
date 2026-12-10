@@ -10,6 +10,7 @@ import {
   Users, 
   Car, 
   Plus, 
+  Minus,
   Trash2, 
   X, 
   Clock, 
@@ -26,7 +27,9 @@ import {
   Maximize2,
   Globe,
   Search,
-  ArrowLeftRight
+  ArrowLeftRight,
+  Moon,
+  Split
 } from 'lucide-react';
 import { GoogleMap, MarkerF, Autocomplete, useJsApiLoader } from '@react-google-maps/api';
 import { toast } from 'sonner';
@@ -47,6 +50,24 @@ import {
   resolveItineraryDayKey,
   getScheduledDriversForDay
 } from '../utils/driverHelpers';
+import {
+  resolveHotelObject,
+  formatLocalDayKey,
+  parseDayKeyLocal,
+  parseDayKeyEndOfDay,
+  diffDayKeys,
+  addDaysToKey,
+  normalizeInclusiveSlotRange,
+  groupItineraryStays,
+  getQuickHotelSuggestions,
+  buildItineraryAfterAddStay,
+  buildItineraryAfterMoveStay,
+  buildItineraryAfterResizeStay,
+  syncStayFormDaysForRange,
+  buildItineraryAfterEditStay,
+  buildItineraryAfterSplitDayFromStay,
+  buildItineraryAfterDeleteStay
+} from '../utils/itineraryStayHelpers';
 
 const GOOGLE_MAPS_LIBRARIES = ['places'];
 
@@ -140,14 +161,13 @@ export function TourAgendaModal({
   });
 
   const [itineraryForm, setItineraryForm] = useState({
-    index: 0,
-    dayNumber: 1,
-    date: '',
-    locationDetails: '',
+    stayId: '',
+    startDate: '',
+    endDate: '',
     hotel: '',
-    activities: '',
-    activityItems: [],
-    coordinates: null
+    coordinates: null,
+    activeDayOffset: 0,
+    days: []
   });
 
   const [driverForm, setDriverForm] = useState({
@@ -176,11 +196,11 @@ export function TourAgendaModal({
     title: ''
   });
 
-  // Modal for adding a new itinerary stop
+  // Modal for adding a new itinerary stop / multi-day hotel stay
   const [isAddStopModalOpen, setIsAddStopModalOpen] = useState(false);
   const [newStopForm, setNewStopForm] = useState({
-    dayNumber: 1,
-    date: '',
+    startDate: '',
+    endDate: '',
     locationDetails: '',
     hotel: '',
     activities: '',
@@ -202,10 +222,26 @@ export function TourAgendaModal({
   // Modal for slot click quick chooser
   const [slotActionModal, setSlotActionModal] = useState(null);
 
+  // Active day entry inside the Edit Stay drawer
+  const activeEditStayDay = itineraryForm.days[itineraryForm.activeDayOffset] || itineraryForm.days[0] || null;
+
   // Active coordinates for the expanded map
   const activeMapCoordinates = expandedMapMode === 'new'
     ? (newStopForm.coordinates || { lat: -18.8792, lng: 47.5079 })
-    : (itineraryForm.coordinates || { lat: -18.8792, lng: 47.5079 });
+    : (activeEditStayDay?.coordinates || itineraryForm.coordinates || { lat: -18.8792, lng: 47.5079 });
+
+  // Helper to update a field on the currently active day tab inside the Edit Stay drawer
+  const updateActiveEditDay = (patch) => {
+    setItineraryForm((prev) => {
+      const idx = Math.min(prev.activeDayOffset || 0, Math.max(0, prev.days.length - 1));
+      const nextDays = prev.days.map((d, i) => (i === idx ? { ...d, ...patch } : d));
+      return {
+        ...prev,
+        ...(patch.coordinates ? { coordinates: patch.coordinates } : {}),
+        days: nextDays
+      };
+    });
+  };
 
   // Handle Autocomplete Place selection in expanded map
   const onMapPlaceChanged = () => {
@@ -226,11 +262,23 @@ export function TourAgendaModal({
             locationDetails: prev.locationDetails ? prev.locationDetails : resolvedName
           }));
         } else if (expandedMapMode === 'edit') {
-          setItineraryForm(prev => ({
-            ...prev,
-            coordinates: newCoords,
-            locationDetails: prev.locationDetails ? prev.locationDetails : resolvedName
-          }));
+          setItineraryForm(prev => {
+            const idx = Math.min(prev.activeDayOffset || 0, Math.max(0, prev.days.length - 1));
+            const nextDays = prev.days.map((d, i) => (
+              i === idx
+                ? {
+                    ...d,
+                    coordinates: newCoords,
+                    locationDetails: d.locationDetails ? d.locationDetails : resolvedName
+                  }
+                : d
+            ));
+            return {
+              ...prev,
+              coordinates: newCoords,
+              days: nextDays
+            };
+          });
         }
       }
     }
@@ -246,7 +294,7 @@ export function TourAgendaModal({
       if (expandedMapMode === 'new') {
         setNewStopForm(prev => ({ ...prev, coordinates: newCoords }));
       } else if (expandedMapMode === 'edit') {
-        setItineraryForm(prev => ({ ...prev, coordinates: newCoords }));
+        updateActiveEditDay({ coordinates: newCoords });
       }
     }
   };
@@ -336,16 +384,82 @@ export function TourAgendaModal({
     return Math.max(1, differenceInDays(parseLocalDate(activeTrip.endDate), parseLocalDate(activeTrip.startDate)) + 1);
   }, [activeTrip]);
 
-  // Helper to sanitize an itinerary item for backend updateTrip
-  const cleanItineraryItem = (day, idx) => ({
-    dayNumber: Number(day.dayNumber) || (idx + 1),
-    date: formatLocalDate(day.date) || undefined,
-    activities: day.activities || '',
-    activityItems: Array.isArray(day.activityItems) ? day.activityItems : normalizeDayActivities(day),
-    hotel: (typeof day.hotel === 'object' && day.hotel?._id) ? day.hotel._id : (day.hotel || undefined),
-    locationDetails: day.locationDetails || '',
-    coordinates: day.coordinates || undefined
-  });
+  // Group consecutive itinerary days at the same hotel (or same stayGroupId) into unified stays
+  const itineraryStays = useMemo(() => {
+    return groupItineraryStays(activeTrip?.itinerary || [], hotels, {
+      tripStartDate: activeTrip?.startDate,
+      allowFallbackDate: false
+    });
+  }, [activeTrip?.itinerary, activeTrip?.startDate, hotels]);
+
+  // Helper to build the initial Edit Stay Drawer state from a stay object
+  const buildEditStayFormFromStay = (stay, focusDayOffset = 0) => {
+    const startKey = stay.startKey || formatLocalDate(stay.days?.[0]?.item?.date) || '';
+    const endKey = stay.endKey || startKey;
+    const daysDraft = (stay.days || []).map((entry, offset) => ({
+      origIndex: entry.index,
+      _id: entry.item?._id || null,
+      dayNumber: entry.dayNumber || (stay.startDayNumber + offset),
+      date: entry.dayKey || formatLocalDate(entry.item?.date) || '',
+      locationDetails: entry.item?.locationDetails || '',
+      activities: entry.item?.activities || '',
+      activityItems: normalizeDayActivities(entry.item),
+      coordinates: entry.item?.coordinates || stay.coordinates || null
+    }));
+    const clampedOffset = Math.max(0, Math.min(focusDayOffset, Math.max(0, daysDraft.length - 1)));
+    return {
+      stayId: stay.id,
+      startDate: startKey,
+      endDate: endKey,
+      hotel: stay.hotelId || '',
+      coordinates: stay.coordinates || null,
+      activeDayOffset: clampedOffset,
+      days: daysDraft
+    };
+  };
+
+  // Update Edit Stay Drawer range (Start Date / End Date / +/- Days) while keeping per-day drafts
+  const updateEditStayDateRange = (nextStartDate, nextEndDate) => {
+    const stay = selectedEvent?.stay;
+    const stayIndexSet = new Set(stay?.indices || []);
+    setItineraryForm((prev) => {
+      const sKey = formatLocalDayKey(nextStartDate || prev.startDate);
+      let eKey = formatLocalDayKey(nextEndDate || sKey);
+      if (!sKey) return prev;
+      if (!eKey || eKey < sKey) eKey = sKey;
+
+      const selectedHotelObj = resolveHotelObject(prev.hotel, hotels);
+      const defaultLoc = selectedHotelObj
+        ? formatStopLocation(selectedHotelObj)
+        : (prev.days?.[0]?.locationDetails || stay?.locationDetails || '');
+      const defaultCoords =
+        prev.coordinates ||
+        selectedHotelObj?.coordinates ||
+        stay?.coordinates ||
+        { lat: -18.8792, lng: 47.5079 };
+
+      const syncedDays = syncStayFormDaysForRange(
+        prev.days,
+        sKey,
+        eKey,
+        activeTrip?.itinerary || [],
+        stayIndexSet,
+        {
+          startDayNumber: stay?.startDayNumber || prev.days?.[0]?.dayNumber || 1,
+          locationDetails: defaultLoc,
+          coordinates: defaultCoords
+        }
+      );
+
+      return {
+        ...prev,
+        startDate: sKey,
+        endDate: eKey,
+        activeDayOffset: Math.min(prev.activeDayOffset || 0, Math.max(0, syncedDays.length - 1)),
+        days: syncedDays
+      };
+    });
+  };
 
   // Staged drag and resize handlers
   const handleEventDrop = ({ event, start, end }) => {
@@ -370,17 +484,28 @@ export function TourAgendaModal({
     }
 
     if (event.isItineraryDay) {
-      const origStart = (modifiedEvent && modifiedEvent.id === event.id) ? modifiedEvent.initialStart : parseLocalDate(event.startDate || event.start);
+      const stay = event.stay;
+      const origStart = (modifiedEvent && modifiedEvent.id === event.id)
+        ? modifiedEvent.initialStart
+        : parseLocalDate(stay?.startKey || event.startDate || event.start);
+      const origEnd = (modifiedEvent && modifiedEvent.id === event.id)
+        ? modifiedEvent.initialEnd
+        : parseLocalDateEndOfDay(stay?.endKey || event.endDate || event.end || event.start);
+
+      const durationDays = stay?.dayCount || Math.max(1, differenceInDays(origEnd, origStart) + 1);
+      const droppedStart = startOfDay(start);
+      const droppedEnd = endOfDay(addDays(droppedStart, durationDays - 1));
+
       setModifiedEvent({
         id: event.id,
         type: 'itinerary',
-        start: startOfDay(start),
-        end: endOfDay(start), // Single-day stop
+        mode: 'move',
+        start: droppedStart,
+        end: droppedEnd,
         initialStart: origStart,
-        initialEnd: origStart,
-        itineraryIndex: event.itineraryIndex,
-        itineraryItem: event.itineraryItem,
-        title: event.title
+        initialEnd: origEnd,
+        stay,
+        title: event.displayTitle || event.title
       });
       return;
     }
@@ -423,17 +548,27 @@ export function TourAgendaModal({
     }
 
     if (event.isItineraryDay) {
-      const origStart = (modifiedEvent && modifiedEvent.id === event.id) ? modifiedEvent.initialStart : parseLocalDate(event.startDate || event.start);
+      const stay = event.stay;
+      const origStart = (modifiedEvent && modifiedEvent.id === event.id)
+        ? modifiedEvent.initialStart
+        : parseLocalDate(stay?.startKey || event.startDate || event.start);
+      const origEnd = (modifiedEvent && modifiedEvent.id === event.id)
+        ? modifiedEvent.initialEnd
+        : parseLocalDateEndOfDay(stay?.endKey || event.endDate || event.end || event.start);
+
+      const nextStart = startOfDay(start);
+      const safeEnd = end && end >= nextStart ? endOfDay(end) : endOfDay(nextStart);
+
       setModifiedEvent({
         id: event.id,
         type: 'itinerary',
-        start: startOfDay(start),
-        end: endOfDay(start),
+        mode: 'resize',
+        start: nextStart,
+        end: safeEnd,
         initialStart: origStart,
-        initialEnd: origStart,
-        itineraryIndex: event.itineraryIndex,
-        itineraryItem: event.itineraryItem,
-        title: event.title
+        initialEnd: origEnd,
+        stay,
+        title: stay?.hotelName || stay?.displayName || event.title
       });
       return;
     }
@@ -499,22 +634,18 @@ export function TourAgendaModal({
 
     if (modifiedEvent.type === 'itinerary') {
       try {
-        const targetDate = formatLocalDate(modifiedEvent.start);
         const currentList = Array.isArray(activeTrip.itinerary) ? [...activeTrip.itinerary] : [];
-        const targetIdx = modifiedEvent.itineraryIndex;
+        const newStartKey = formatLocalDayKey(modifiedEvent.start);
+        const newEndKey = formatLocalDayKey(modifiedEvent.end || modifiedEvent.start);
 
-        const updatedList = currentList.map((item, idx) => {
-          const isMatch = (item._id && modifiedEvent.itineraryItem?._id && item._id === modifiedEvent.itineraryItem._id) || idx === targetIdx;
-          return {
-            ...cleanItineraryItem(item, idx),
-            date: isMatch ? targetDate : (item.date ? formatLocalDate(item.date) : undefined)
-          };
-        });
+        const result = modifiedEvent.mode === 'move'
+          ? buildItineraryAfterMoveStay(currentList, modifiedEvent.stay, newStartKey)
+          : buildItineraryAfterResizeStay(currentList, modifiedEvent.stay, newStartKey, newEndKey, hotels);
 
         const payload = {
           ...activeTrip,
           client: activeTrip.client?._id || activeTrip.client,
-          itinerary: updatedList
+          itinerary: result.itinerary
         };
 
         await dispatch(updateTrip({
@@ -522,10 +653,25 @@ export function TourAgendaModal({
           data: payload
         })).unwrap();
 
-        toast.success(`Itinerary stop rescheduled to ${format(modifiedEvent.start, 'MMM dd, yyyy')}`);
+        const stayLabel = modifiedEvent.stay?.hotelName || 'Itinerary stop';
+        if (result.dayCount > 1) {
+          const rangeText = `${format(parseDayKeyLocal(result.startKey), 'MMM dd')} – ${format(parseDayKeyLocal(result.endKey), 'MMM dd, yyyy')}`;
+          if (result.preservedActivityDays > 0) {
+            toast.success(`${stayLabel}: ${result.dayCount} days (${rangeText}). Kept planned activities on removed day${result.preservedActivityDays > 1 ? 's' : ''}.`);
+          } else {
+            toast.success(`${stayLabel} scheduled for ${result.dayCount} days (${rangeText})`);
+          }
+        } else {
+          const singleText = format(parseDayKeyLocal(result.startKey), 'MMM dd, yyyy');
+          if (result.preservedActivityDays > 0) {
+            toast.success(`${stayLabel} updated to ${singleText}. Kept planned activities on removed day${result.preservedActivityDays > 1 ? 's' : ''}.`);
+          } else {
+            toast.success(`${stayLabel} updated to ${singleText}`);
+          }
+        }
         setModifiedEvent(null);
       } catch (err) {
-        toast.error('Failed to reschedule itinerary stop: ' + (err.message || ''));
+        toast.error('Failed to update itinerary stay: ' + (err.message || ''));
       } finally {
         setIsSaving(false);
       }
@@ -568,19 +714,8 @@ export function TourAgendaModal({
       return;
     }
 
-    if (event.isItineraryDay) {
-      const item = event.itineraryItem || {};
-      setSelectedEvent({ ...event, entityType: 'itinerary' });
-      setItineraryForm({
-        index: event.itineraryIndex,
-        dayNumber: item.dayNumber || (event.itineraryIndex + 1),
-        date: formatLocalDate(item.date) || formatLocalDate(event.start),
-        locationDetails: item.locationDetails || '',
-        hotel: (typeof item.hotel === 'object' && item.hotel?._id) ? item.hotel._id : (item.hotel || ''),
-        activities: item.activities || '',
-        activityItems: normalizeDayActivities(item),
-        coordinates: item.coordinates || null
-      });
+    if (event.isItineraryDay && event.stay) {
+      handleOpenItineraryStayEditor(event.stay, 0);
       return;
     }
 
@@ -640,41 +775,30 @@ export function TourAgendaModal({
     }
   };
 
-  // Save Itinerary Stop from Drawer
+  // Save Itinerary Stop / Multi-Day Hotel Stay from Drawer
   const handleSaveItineraryDrawer = async (e) => {
     if (e) {
       e.preventDefault();
       e.stopPropagation();
     }
-    if (!itineraryForm.date) {
-      toast.error('Date is required for this itinerary stop');
+    if (!itineraryForm.startDate) {
+      toast.error('Start date is required for this itinerary stop');
       return;
     }
     setIsSaving(true);
     try {
       const currentList = Array.isArray(activeTrip?.itinerary) ? [...activeTrip.itinerary] : [];
-      const targetIdx = itineraryForm.index;
-
-      const updatedList = currentList.map((item, idx) => {
-        const isMatch = (idx === targetIdx) || (item._id && selectedEvent?.itineraryItem?._id && item._id === selectedEvent.itineraryItem._id);
-        if (isMatch) {
-          return {
-            dayNumber: Number(itineraryForm.dayNumber) || (idx + 1),
-            date: itineraryForm.date,
-            locationDetails: itineraryForm.locationDetails || '',
-            hotel: itineraryForm.hotel || undefined,
-            activities: itineraryForm.activities || '',
-            activityItems: itineraryForm.activityItems || [],
-            coordinates: itineraryForm.coordinates || item.coordinates || undefined
-          };
-        }
-        return cleanItineraryItem(item, idx);
-      });
+      const result = buildItineraryAfterEditStay(
+        currentList,
+        selectedEvent?.stay,
+        itineraryForm,
+        hotels
+      );
 
       const payload = {
         ...activeTrip,
         client: activeTrip.client?._id || activeTrip.client,
-        itinerary: updatedList
+        itinerary: result.itinerary
       };
 
       await dispatch(updateTrip({
@@ -682,26 +806,74 @@ export function TourAgendaModal({
         data: payload
       })).unwrap();
 
-      toast.success(`Itinerary Day ${itineraryForm.dayNumber} updated`);
+      const hotelName = resolveHotelObject(itineraryForm.hotel, hotels)?.name;
+      if (result.dayCount > 1) {
+        toast.success(
+          hotelName
+            ? `Saved ${result.dayCount}-day stay at ${hotelName}`
+            : `Saved ${result.dayCount}-day itinerary stay`
+        );
+      } else {
+        toast.success('Itinerary stop updated');
+      }
       setSelectedEvent(null);
     } catch (err) {
-      toast.error('Failed to save itinerary stop: ' + (err.message || ''));
+      toast.error('Failed to save itinerary stay: ' + (err.message || ''));
     } finally {
       setIsSaving(false);
     }
   };
 
-  // Delete Itinerary Stop from Drawer
-  const handleDeleteItineraryStop = async (indexToDelete) => {
-    if (!window.confirm('Are you sure you want to remove this itinerary stop from the tour?')) {
+  // Quick "+1 Day" extend stay right from sidebar card
+  const handleQuickExtendStay = async (stay, e) => {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    if (!stay?.hasDate || !stay.endKey) {
+      toast.error('Set a date on this stop first before extending it');
       return;
     }
     setIsSaving(true);
     try {
       const currentList = Array.isArray(activeTrip?.itinerary) ? [...activeTrip.itinerary] : [];
-      const updatedList = currentList
-        .filter((_, idx) => idx !== indexToDelete)
-        .map((item, idx) => cleanItineraryItem(item, idx));
+      const nextEndKey = addDaysToKey(stay.endKey, 1);
+      const result = buildItineraryAfterResizeStay(currentList, stay, stay.startKey, nextEndKey, hotels);
+
+      const payload = {
+        ...activeTrip,
+        client: activeTrip.client?._id || activeTrip.client,
+        itinerary: result.itinerary
+      };
+
+      await dispatch(updateTrip({
+        id: activeTrip._id,
+        data: payload
+      })).unwrap();
+
+      const label = stay.hotelName || stay.displayName || 'stop';
+      toast.success(`Extended ${label} to ${result.dayCount} days (through ${format(parseDayKeyLocal(result.endKey), 'MMM dd')})`);
+      if (selectedEvent?.entityType === 'itinerary' && selectedEvent.stayId === stay.id) {
+        setSelectedEvent(null);
+      }
+    } catch (err) {
+      toast.error('Failed to extend stay: ' + (err.message || ''));
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // Detach one day out of a multi-day hotel stay so it can use a different hotel
+  const handleSplitDayFromStay = async (dayOffsetToSplit) => {
+    const stay = selectedEvent?.stay;
+    if (!stay || stay.dayCount <= 1) return;
+    if (!window.confirm('Separate this day from the multi-day hotel stay so you can assign a different hotel to it?')) {
+      return;
+    }
+    setIsSaving(true);
+    try {
+      const currentList = Array.isArray(activeTrip?.itinerary) ? [...activeTrip.itinerary] : [];
+      const updatedList = buildItineraryAfterSplitDayFromStay(currentList, stay, dayOffsetToSplit);
 
       const payload = {
         ...activeTrip,
@@ -714,7 +886,41 @@ export function TourAgendaModal({
         data: payload
       })).unwrap();
 
-      toast.success('Itinerary stop removed');
+      toast.success('Day separated — you can now assign a different hotel to it');
+      setSelectedEvent(null);
+    } catch (err) {
+      toast.error('Failed to separate day: ' + (err.message || ''));
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // Delete either one day of a stay or the entire multi-day stay
+  const handleDeleteItineraryStay = async (stay, onlyOrigIndex = null) => {
+    const isWholeMultiDay = stay?.isMultiDay && onlyOrigIndex === null;
+    const confirmMsg = isWholeMultiDay
+      ? `Remove all ${stay.dayCount} days of this hotel stay from the tour?`
+      : 'Are you sure you want to remove this itinerary day from the tour?';
+    if (!window.confirm(confirmMsg)) {
+      return;
+    }
+    setIsSaving(true);
+    try {
+      const currentList = Array.isArray(activeTrip?.itinerary) ? [...activeTrip.itinerary] : [];
+      const updatedList = buildItineraryAfterDeleteStay(currentList, stay, onlyOrigIndex);
+
+      const payload = {
+        ...activeTrip,
+        client: activeTrip.client?._id || activeTrip.client,
+        itinerary: updatedList
+      };
+
+      await dispatch(updateTrip({
+        id: activeTrip._id,
+        data: payload
+      })).unwrap();
+
+      toast.success(isWholeMultiDay ? `Removed ${stay.dayCount}-day stay` : 'Itinerary day removed');
       setSelectedEvent(null);
     } catch (err) {
       toast.error('Failed to remove itinerary stop: ' + (err.message || ''));
@@ -835,16 +1041,35 @@ export function TourAgendaModal({
     }
   };
 
-  // Add Itinerary Stop Modal Handlers
-  const openAddStopModal = (initialDate = null) => {
-    const nextDayNum = (Array.isArray(activeTrip?.itinerary) ? activeTrip.itinerary.length : 0) + 1;
-    const dateStr = initialDate 
-      ? formatLocalDate(initialDate) 
-      : (activeTrip?.startDate ? formatLocalDate(activeTrip.startDate) : formatLocalDate(new Date()));
+  // Add Itinerary Stop / Multi-Day Hotel Stay Modal Handlers
+  const openAddStopModal = (dateOrRange = null) => {
+    let startStr = '';
+    let endStr = '';
+
+    if (dateOrRange && typeof dateOrRange === 'object' && !(dateOrRange instanceof Date)) {
+      startStr = dateOrRange.startKey || formatLocalDayKey(dateOrRange.start || dateOrRange.startDate);
+      endStr = dateOrRange.endKey || formatLocalDayKey(dateOrRange.end || dateOrRange.endDate) || startStr;
+    } else if (dateOrRange) {
+      startStr = formatLocalDayKey(dateOrRange);
+      endStr = startStr;
+    } else {
+      // Smart default: day after the last scheduled stop, or trip startDate, or today
+      const datedStays = itineraryStays.filter((s) => s.hasDate && s.endKey);
+      if (datedStays.length > 0) {
+        startStr = addDaysToKey(datedStays[datedStays.length - 1].endKey, 1);
+      } else if (activeTrip?.startDate) {
+        startStr = formatLocalDayKey(activeTrip.startDate);
+      } else {
+        startStr = formatLocalDayKey(new Date());
+      }
+      endStr = startStr;
+    }
+
+    if (endStr < startStr) endStr = startStr;
 
     setNewStopForm({
-      dayNumber: nextDayNum,
-      date: dateStr,
+      startDate: startStr,
+      endDate: endStr,
       locationDetails: '',
       hotel: '',
       activities: '',
@@ -861,32 +1086,20 @@ export function TourAgendaModal({
       e.preventDefault();
       e.stopPropagation();
     }
-    if (!newStopForm.date) {
-      toast.error('Date is required for the itinerary stop');
+    if (!newStopForm.startDate) {
+      toast.error('Start date is required for the itinerary stop');
       return;
     }
     setIsSaving(true);
 
     try {
       const currentList = Array.isArray(activeTrip?.itinerary) ? [...activeTrip.itinerary] : [];
-      const sanitizedExisting = currentList.map((item, idx) => cleanItineraryItem(item, idx));
-
-      const newStop = {
-        dayNumber: Number(newStopForm.dayNumber) || (currentList.length + 1),
-        date: newStopForm.date,
-        locationDetails: newStopForm.locationDetails || '',
-        hotel: newStopForm.hotel || undefined,
-        activities: newStopForm.activities || '',
-        activityItems: newStopForm.activityItems || [],
-        coordinates: newStopForm.coordinates || { lat: -18.8792, lng: 47.5079 }
-      };
-
-      const updatedList = [...sanitizedExisting, newStop];
+      const result = buildItineraryAfterAddStay(currentList, newStopForm, hotels);
 
       const payload = {
         ...activeTrip,
         client: activeTrip.client?._id || activeTrip.client,
-        itinerary: updatedList
+        itinerary: result.itinerary
       };
 
       await dispatch(updateTrip({
@@ -894,7 +1107,20 @@ export function TourAgendaModal({
         data: payload
       })).unwrap();
 
-      toast.success(`Itinerary Day ${newStop.dayNumber} added`);
+      const hotelName = resolveHotelObject(newStopForm.hotel, hotels)?.name;
+      if (result.dayCount > 1) {
+        toast.success(
+          hotelName
+            ? `Added ${result.dayCount}-day stay at ${hotelName} (${format(parseDayKeyLocal(result.startKey), 'MMM dd')} – ${format(parseDayKeyLocal(result.endKey), 'MMM dd')})`
+            : `Added ${result.dayCount}-day itinerary stay`
+        );
+      } else {
+        toast.success(
+          hotelName
+            ? `Added stop at ${hotelName} (${format(parseDayKeyLocal(result.startKey), 'MMM dd')})`
+            : `Itinerary stop added (${format(parseDayKeyLocal(result.startKey), 'MMM dd')})`
+        );
+      }
       setIsAddStopModalOpen(false);
       setExpandedMapMode(null);
       setShowItineraryDays(true);
@@ -905,9 +1131,16 @@ export function TourAgendaModal({
     }
   };
 
-  // Slot Selection Handler: opens slot action chooser
+  // Slot Selection Handler: normalizes inclusive date range across Year & Month views
   const handleSelectSlot = ({ start, end }) => {
-    setSlotActionModal({ start, end });
+    const normalized = normalizeInclusiveSlotRange(start, end);
+    setSlotActionModal({
+      start: normalized.startDate,
+      end: normalized.endDate,
+      startKey: normalized.startKey,
+      endKey: normalized.endKey,
+      dayCount: normalized.dayCount
+    });
   };
 
   // Construct Calendar Events
@@ -953,50 +1186,80 @@ export function TourAgendaModal({
           </div>
         )
       });
+    }
 
-      // 2. Daily Itinerary stops (Sunflower Gold accent)
-      if (showItineraryDays && Array.isArray(activeTrip.itinerary)) {
-        activeTrip.itinerary.forEach((item, idx) => {
-          if (item?.date) {
-            const isThisItemModified = modifiedEvent && modifiedEvent.type === 'itinerary' && (modifiedEvent.itineraryIndex === idx || modifiedEvent.id === `tour-itinerary-${item._id || idx}`);
-            const isThisItemSelected = selectedEvent && selectedEvent.entityType === 'itinerary' && (selectedEvent.itineraryIndex === idx || selectedEvent._id === `tour-itinerary-${item._id || idx}`);
+    // 2. Daily Itinerary Stops & Multi-Day Hotel Stays (Grouped consecutively for same hotel)
+    if (showItineraryDays && itineraryStays.length > 0) {
+      itineraryStays.forEach((stay) => {
+        if (!stay.hasDate) return;
 
-            const itemDate = isThisItemModified 
-              ? modifiedEvent.start 
-              : (isThisItemSelected && itineraryForm.date ? parseLocalDate(itineraryForm.date) : parseLocalDate(item.date));
+        const isThisStayModified = modifiedEvent && modifiedEvent.type === 'itinerary' && modifiedEvent.id === stay.id;
+        const isThisStaySelected = selectedEvent && selectedEvent.entityType === 'itinerary' && selectedEvent.stayId === stay.id;
 
-            const locationName = item.locationDetails || (item.hotel?.name ? `Hotel: ${item.hotel.name}` : '') || item.activities || `Day ${item.dayNumber || idx + 1}`;
-            
-            eventsList.push({
-              id: `tour-itinerary-${item._id || idx}`,
-              _id: `tour-itinerary-${item._id || idx}`,
-              isItineraryDay: true,
-              itineraryIndex: idx,
-              priority: 10, // Last rows: stops always come after the tour and all drivers
-              isReadOnly: false,
-              title: `D${item.dayNumber || idx + 1}: ${locationName}`,
-              displayTitle: `D${item.dayNumber || idx + 1}: ${locationName}`,
-              start: startOfDay(itemDate),
-              end: endOfDay(itemDate),
-              startDate: item.date,
-              endDate: item.date,
-              initialStart: isThisItemModified ? modifiedEvent.initialStart : parseLocalDate(item.date),
-              initialEnd: isThisItemModified ? modifiedEvent.initialEnd : parseLocalDateEndOfDay(item.date),
-              allDay: true,
-              isEditing: isThisItemModified,
-              onSave: isThisItemModified ? handleSaveModified : undefined,
-              onReset: isThisItemModified ? handleResetModified : undefined,
-              onCancel: isThisItemModified ? handleCancelModified : undefined,
-              itineraryItem: item,
-              icon: (
-                <div className="w-3.5 h-3.5 rounded-full bg-brand-primary/30 shrink-0 flex items-center justify-center text-brand-secondary text-[9px] font-black">
-                  {item.dayNumber || idx + 1}
-                </div>
-              )
-            });
-          }
+        const stayStart = isThisStayModified
+          ? startOfDay(modifiedEvent.start)
+          : (isThisStaySelected && itineraryForm.startDate
+              ? startOfDay(parseLocalDate(itineraryForm.startDate))
+              : parseDayKeyLocal(stay.startKey));
+
+        const stayEnd = isThisStayModified
+          ? endOfDay(modifiedEvent.end)
+          : (isThisStaySelected && (itineraryForm.endDate || itineraryForm.startDate)
+              ? parseLocalDateEndOfDay(itineraryForm.endDate || itineraryForm.startDate)
+              : parseDayKeyEndOfDay(stay.endKey));
+
+        const liveDayCount = Math.max(1, diffDayKeys(formatLocalDayKey(stayEnd), formatLocalDayKey(stayStart)) + 1);
+        const liveIsMultiDay = liveDayCount > 1;
+        const liveHotelObj = isThisStaySelected
+          ? resolveHotelObject(itineraryForm.hotel, hotels)
+          : stay.hotelObj;
+        const liveHotelName = liveHotelObj?.name || (isThisStaySelected ? '' : stay.hotelName);
+        const liveRangeLabel = liveIsMultiDay
+          ? `D${stay.startDayNumber}–D${stay.startDayNumber + liveDayCount - 1}`
+          : `D${stay.startDayNumber}`;
+
+        const labelBody = liveHotelName
+          ? (liveIsMultiDay ? liveHotelName : (stay.days[0]?.item?.locationDetails || liveHotelName))
+          : (stay.locationDetails || stay.displayName || `Day ${stay.startDayNumber}`);
+
+        const displayTitle = liveIsMultiDay
+          ? `${liveRangeLabel}: ${labelBody} (${liveDayCount}d)`
+          : `${liveRangeLabel}: ${labelBody}`;
+
+        eventsList.push({
+          id: stay.id,
+          _id: stay.id,
+          stayId: stay.id,
+          isItineraryDay: true,
+          isMultiDay: liveIsMultiDay,
+          dayCount: liveDayCount,
+          stay,
+          priority: 10, // Last rows: stops & hotel stays always sit below tour & drivers
+          isReadOnly: false,
+          title: displayTitle,
+          displayTitle,
+          start: stayStart,
+          end: stayEnd,
+          startDate: stay.startKey,
+          endDate: stay.endKey,
+          initialStart: isThisStayModified ? modifiedEvent.initialStart : parseDayKeyLocal(stay.startKey),
+          initialEnd: isThisStayModified ? modifiedEvent.initialEnd : parseDayKeyEndOfDay(stay.endKey),
+          allDay: true,
+          isEditing: isThisStayModified,
+          onSave: isThisStayModified ? handleSaveModified : undefined,
+          onReset: isThisStayModified ? handleResetModified : undefined,
+          onCancel: isThisStayModified ? handleCancelModified : undefined,
+          icon: liveIsMultiDay ? (
+            <div className="w-4 h-4 rounded-md bg-stone-950 text-amber-300 shrink-0 flex items-center justify-center shadow-2xs">
+              <Bed size={10} strokeWidth={2.6} />
+            </div>
+          ) : (
+            <div className="w-4 h-4 rounded-md bg-amber-950 text-amber-300 shrink-0 flex items-center justify-center text-[9px] font-black">
+              {stay.startDayNumber}
+            </div>
+          )
         });
-      }
+      });
     }
 
     // 3. Assigned driver events (Filtered when Transfer-Only mode is active)
@@ -1126,7 +1389,7 @@ export function TourAgendaModal({
     }
 
     return [...eventsList, ...driverEvents, ...spacers];
-  }, [activeTrip, tripEvents, drivers, driverPaletteMap, modifiedEvent, selectedEvent, tourForm, itineraryForm, driverForm, showItineraryDays, tourDuration, transferOnlyMode, selectedTransferDriverId]);
+  }, [activeTrip, itineraryStays, hotels, tripEvents, drivers, driverPaletteMap, modifiedEvent, selectedEvent, tourForm, itineraryForm, driverForm, showItineraryDays, tourDuration, transferOnlyMode, selectedTransferDriverId]);
 
   // Event styling
   const eventStyleGetter = (event) => {
@@ -1174,11 +1437,39 @@ export function TourAgendaModal({
     }
 
     if (event.isItineraryDay) {
-      const isSelected = selectedEvent?._id === event._id;
+      const isSelected = selectedEvent?.stayId === event.stayId || selectedEvent?._id === event._id;
       const isEditing = event.isEditing;
+      const isMultiDay = Boolean(event.isMultiDay);
+
+      if (isMultiDay) {
+        return {
+          style: {
+            backgroundColor: '#d97706',
+            border: isEditing ? '2px dashed #ffffff' : (isSelected ? '2px solid #811303' : '1px solid #b45309'),
+            borderRadius: '6px',
+            color: '#ffffff',
+            fontWeight: '900',
+            fontSize: '10px',
+            minHeight: '22px',
+            height: '22px',
+            padding: '0 7px',
+            boxShadow: isEditing
+              ? '0 10px 22px rgba(180, 83, 9, 0.45)'
+              : (isSelected ? '0 0 0 2px rgba(129, 19, 3, 0.45), 0 3px 10px rgba(0,0,0,0.22)' : '0 2px 5px rgba(180, 83, 9, 0.3)'),
+            display: 'flex',
+            alignItems: 'center',
+            gap: '5px',
+            opacity: 1,
+            transition: 'all 0.15s ease',
+            cursor: isEditing ? 'grabbing' : 'pointer',
+            zIndex: 16
+          }
+        };
+      }
+
       return {
         style: {
-          background: '#fbbf24',
+          backgroundColor: '#fbbf24',
           border: isEditing ? '2px dashed #811303' : (isSelected ? '2px solid #811303' : '1px solid #d97706'),
           borderRadius: '6px',
           color: '#451a03',
@@ -1193,7 +1484,7 @@ export function TourAgendaModal({
           display: 'flex',
           alignItems: 'center',
           gap: '4px',
-          opacity: 0.95,
+          opacity: 0.96,
           transition: 'all 0.15s ease',
           cursor: isEditing ? 'grabbing' : 'pointer',
           zIndex: 15
@@ -1267,26 +1558,19 @@ export function TourAgendaModal({
     });
   };
 
-  // Open specific itinerary stop in drawer
-  const handleOpenItineraryStopEditor = (item, idx) => {
+  // Open specific itinerary stay (1-day or multi-day) in drawer
+  const handleOpenItineraryStayEditor = (stay, focusDayOffset = 0) => {
+    if (!stay) return;
     setSelectedEvent({
-      id: `tour-itinerary-${item._id || idx}`,
-      _id: `tour-itinerary-${item._id || idx}`,
+      id: stay.id,
+      _id: stay.id,
+      stayId: stay.id,
       isItineraryDay: true,
-      itineraryIndex: idx,
-      itineraryItem: item,
+      isMultiDay: stay.isMultiDay,
+      stay,
       entityType: 'itinerary'
     });
-    setItineraryForm({
-      index: idx,
-      dayNumber: item.dayNumber || (idx + 1),
-      date: formatLocalDate(item.date),
-      locationDetails: item.locationDetails || '',
-      hotel: (typeof item.hotel === 'object' && item.hotel?._id) ? item.hotel._id : (item.hotel || ''),
-      activities: item.activities || '',
-      activityItems: normalizeDayActivities(item),
-      coordinates: item.coordinates || null
-    });
+    setItineraryForm(buildEditStayFormFromStay(stay, focusDayOffset));
   };
 
   // Sidebar content (switches to dedicated Transfer-Only List UI when transferOnlyMode is enabled)
@@ -1314,34 +1598,40 @@ export function TourAgendaModal({
     <div className="h-full flex flex-col justify-between overflow-hidden overscroll-contain">
       <div className="flex-1 overflow-y-auto p-4 custom-scrollbar space-y-6 overscroll-contain">
         {/* Unsaved changes alert if an event is staged */}
-        {modifiedEvent && (
-          <div className="p-4 bg-amber-500/10 border-2 border-amber-500/40 rounded-2xl animate-in fade-in duration-200">
-            <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300 font-black text-xs uppercase mb-1">
-              <Sparkles size={15} className="text-amber-500" /> Pending Schedule Modification
+        {modifiedEvent && (() => {
+          const modStartKey = formatLocalDayKey(modifiedEvent.start);
+          const modEndKey = formatLocalDayKey(modifiedEvent.end || modifiedEvent.start);
+          const modDays = Math.max(1, diffDayKeys(modEndKey, modStartKey) + 1);
+          const modDateText = modDays > 1
+            ? `${format(modifiedEvent.start, 'MMM dd')} – ${format(modifiedEvent.end, 'MMM dd, yyyy')} (${modDays}d)`
+            : format(modifiedEvent.start, 'MMM dd, yyyy');
+          return (
+            <div className="p-4 bg-amber-500/10 border-2 border-amber-500/40 rounded-2xl animate-in fade-in duration-200">
+              <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300 font-black text-xs uppercase mb-1">
+                <Sparkles size={15} className="text-amber-500" /> Pending Schedule Modification
+              </div>
+              <p className="text-xs font-bold text-gray-800 dark:text-slate-200 mb-2">
+                {modifiedEvent.title}: {modDateText}
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={handleSaveModified}
+                  disabled={isSaving}
+                  className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl shadow-md transition-all flex items-center justify-center gap-1.5"
+                >
+                  <Check size={14} strokeWidth={2.8} /> {isSaving ? 'Saving...' : 'Save Now'}
+                </button>
+                <button
+                  onClick={handleResetModified}
+                  className="px-3 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-slate-800 text-gray-700 dark:text-slate-300 font-bold text-xs rounded-xl transition-all"
+                  title="Reset to original date"
+                >
+                  <RotateCcw size={14} />
+                </button>
+              </div>
             </div>
-            <p className="text-xs font-bold text-gray-800 dark:text-slate-200 mb-2">
-              {modifiedEvent.title}: {modifiedEvent.type === 'itinerary'
-                ? format(modifiedEvent.start, 'MMM dd, yyyy')
-                : `${format(modifiedEvent.start, 'MMM dd')} – ${format(modifiedEvent.end, 'MMM dd, yyyy')}`}
-            </p>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={handleSaveModified}
-                disabled={isSaving}
-                className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl shadow-md transition-all flex items-center justify-center gap-1.5"
-              >
-                <Check size={14} strokeWidth={2.8} /> {isSaving ? 'Saving...' : 'Save Now'}
-              </button>
-              <button
-                onClick={handleResetModified}
-                className="px-3 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-slate-800 text-gray-700 dark:text-slate-300 font-bold text-xs rounded-xl transition-all"
-                title="Reset to original date"
-              >
-                <RotateCcw size={14} />
-              </button>
-            </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Tour info header */}
         <div className="bg-gradient-to-br from-gray-950 via-gray-900 to-black text-white p-4 rounded-2xl border border-gray-800 shadow-md relative group">
@@ -1375,67 +1665,138 @@ export function TourAgendaModal({
           </div>
         </div>
 
-        {/* Daily Itinerary Stops Section */}
+        {/* Daily Itinerary Stops & Multi-Day Hotel Stays Section */}
         <div>
           <div className="flex items-center justify-between mb-2.5">
             <h5 className="text-xs font-black uppercase tracking-wider text-gray-400 dark:text-slate-500 flex items-center gap-1.5">
-              <MapPin size={14} className="text-amber-500" /> Itinerary Stops ({activeTrip?.itinerary?.length || 0})
+              <Bed size={14} className="text-amber-500" /> Stops & Stays ({activeTrip?.itinerary?.length || 0}d)
             </h5>
             <div className="flex items-center gap-1">
               <button
                 onClick={() => openAddStopModal()}
                 className="text-xs font-bold text-amber-600 dark:text-amber-400 hover:underline flex items-center gap-0.5"
-                title="Add a new stop to this tour"
+                title="Add a new stop or multi-day hotel stay"
               >
                 <Plus size={13} /> Add Stop
               </button>
             </div>
           </div>
 
-          {Array.isArray(activeTrip?.itinerary) && activeTrip.itinerary.length > 0 ? (
-            <div className="space-y-1.5 max-h-56 overflow-y-auto custom-scrollbar pr-1">
-              {activeTrip.itinerary.map((item, idx) => {
-                const isSelected = selectedEvent?.entityType === 'itinerary' && selectedEvent?.itineraryIndex === idx;
-                const stopDayKey = resolveItineraryDayKey(item, idx, activeTrip?.startDate);
-                const stopDrivers = getScheduledDriversForDay(stopDayKey, tripEvents, drivers);
+          {itineraryStays.length > 0 ? (
+            <div className="space-y-2 max-h-64 overflow-y-auto custom-scrollbar pr-1">
+              {itineraryStays.map((stay) => {
+                const isSelected = selectedEvent?.entityType === 'itinerary' && selectedEvent?.stayId === stay.id;
+
+                // Collect unique scheduled drivers across all days of this stay
+                const stayDriverMap = new Map();
+                stay.days.forEach((entry) => {
+                  const dk = entry.dayKey || resolveItineraryDayKey(entry.item, entry.index, activeTrip?.startDate);
+                  getScheduledDriversForDay(dk, tripEvents, drivers).forEach((m) => {
+                    if (!stayDriverMap.has(m.event._id)) {
+                      stayDriverMap.set(m.event._id, m);
+                    }
+                  });
+                });
+                const stayDrivers = Array.from(stayDriverMap.values());
 
                 return (
                   <div 
-                    key={item._id || idx}
-                    onClick={() => handleOpenItineraryStopEditor(item, idx)}
-                    className={`p-2.5 rounded-xl border transition-all cursor-pointer flex flex-col gap-1.5 group ${
-                      isSelected 
-                        ? 'bg-amber-100/90 dark:bg-amber-950/60 border-amber-400 shadow-sm' 
-                        : 'bg-amber-50/50 dark:bg-amber-950/20 border-amber-200/60 dark:border-amber-900/40 hover:bg-amber-50 hover:border-amber-300'
+                    key={stay.id}
+                    onClick={() => handleOpenItineraryStayEditor(stay, 0)}
+                    className={`p-2.5 rounded-2xl transition-all cursor-pointer flex flex-col gap-1.5 group ${
+                      isSelected
+                        ? 'bg-slate-900 text-white shadow-md'
+                        : stay.isMultiDay
+                        ? 'bg-amber-50 dark:bg-amber-950/30 hover:bg-amber-100/80 dark:hover:bg-amber-950/50'
+                        : 'bg-gray-50 dark:bg-slate-800/60 hover:bg-amber-50/80 dark:hover:bg-slate-800'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="w-5 h-5 rounded-md bg-amber-400 text-amber-950 font-black text-[10px] flex items-center justify-center shrink-0">
-                          D{item.dayNumber || idx + 1}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2 min-w-0">
+                        <span
+                          className={`px-1.5 h-5 rounded-md font-black text-[10px] flex items-center justify-center shrink-0 mt-0.5 ${
+                            stay.isMultiDay
+                              ? 'bg-amber-600 text-white'
+                              : 'bg-amber-400 text-amber-950'
+                          }`}
+                        >
+                          {stay.dayRangeLabel}
                         </span>
                         <div className="min-w-0">
-                          <p className="text-xs font-bold text-gray-900 dark:text-slate-100 truncate">
-                            {item.locationDetails || (item.hotel?.name ? `Hotel: ${item.hotel.name}` : '') || item.activities || 'Planned Stop'}
-                          </p>
-                          {item.date && (
-                            <p className="text-[10px] text-gray-500 dark:text-slate-400 font-semibold">
-                              {format(parseLocalDate(item.date), 'MMM d, yyyy')}
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className={`text-xs font-black truncate ${isSelected ? 'text-white' : 'text-gray-900 dark:text-slate-100'}`}>
+                              {stay.hotelName || stay.displayName}
+                            </p>
+                            {stay.isMultiDay && (
+                              <span className={`px-1.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider shrink-0 ${
+                                isSelected ? 'bg-amber-500 text-slate-950' : 'bg-stone-900 text-amber-300 dark:bg-amber-500 dark:text-slate-950'
+                              }`}>
+                                {stay.dayCount}d stay
+                              </span>
+                            )}
+                          </div>
+                          {stay.hasDate && (
+                            <p className={`text-[10px] font-semibold mt-0.5 ${isSelected ? 'text-slate-300' : 'text-gray-500 dark:text-slate-400'}`}>
+                              {stay.isMultiDay
+                                ? `${format(parseDayKeyLocal(stay.startKey), 'MMM d')} – ${format(parseDayKeyLocal(stay.endKey), 'MMM d, yyyy')}`
+                                : format(parseDayKeyLocal(stay.startKey), 'MMM d, yyyy')}
                             </p>
                           )}
                         </div>
                       </div>
-                      <div className="shrink-0 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                        <span className="p-1 text-amber-700 dark:text-amber-300 hover:bg-amber-200/50 rounded">
-                          <Edit2 size={12} />
-                        </span>
+                      <div className="shrink-0 flex items-center gap-1">
+                        {stay.hasDate && (
+                          <button
+                            type="button"
+                            disabled={isSaving}
+                            onClick={(e) => handleQuickExtendStay(stay, e)}
+                            className={`px-1.5 py-0.5 rounded-md text-[9px] font-black transition-all ${
+                              isSelected
+                                ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                                : 'bg-slate-900 hover:bg-brand-primary text-white opacity-80 group-hover:opacity-100'
+                            }`}
+                            title="Stay 1 extra day at this same hotel"
+                          >
+                            +1d
+                          </button>
+                        )}
                       </div>
                     </div>
 
-                    {/* Linked Driver(s) for This Stop Day */}
-                    {stopDrivers.length > 0 && (
-                      <div className="flex flex-wrap gap-1 pl-7">
-                        {stopDrivers.map((m) => (
+                    {/* Multi-day quick day pills (click any day to jump directly to its tab) */}
+                    {stay.isMultiDay && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {stay.days.map((entry, offset) => (
+                          <button
+                            key={entry.item?._id || `${stay.id}-${offset}`}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOpenItineraryStayEditor(stay, offset);
+                            }}
+                            className={`px-2 py-0.5 rounded-full text-[9px] font-black transition-colors flex items-center gap-1 ${
+                              isSelected
+                                ? 'bg-white/15 hover:bg-amber-500 hover:text-slate-950 text-white'
+                                : 'bg-white dark:bg-slate-900 hover:bg-amber-600 hover:text-white text-slate-700 dark:text-slate-300 shadow-2xs'
+                            }`}
+                            title={`Edit Day ${entry.dayNumber} (${entry.dayKey ? format(parseDayKeyLocal(entry.dayKey), 'MMM d') : ''})`}
+                          >
+                            <span>D{entry.dayNumber}</span>
+                            {entry.dayKey && (
+                              <span className="opacity-75">{format(parseDayKeyLocal(entry.dayKey), 'MMM d')}</span>
+                            )}
+                            {entry.activityItems?.length > 0 && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Linked Driver(s) for This Stop / Stay */}
+                    {stayDrivers.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {stayDrivers.map((m) => (
                           <span
                             key={m.event._id}
                             className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9px] font-black ${m.typeConfig.solidBadgeClass}`}
@@ -1460,7 +1821,7 @@ export function TourAgendaModal({
                 onClick={() => openAddStopModal()} 
                 className="block mx-auto mt-1 text-xs font-bold text-brand-primary hover:underline"
               >
-                + Add first stop
+                + Add first stop or hotel stay
               </button>
             </div>
           )}
@@ -1574,7 +1935,16 @@ export function TourAgendaModal({
                 </span>
                 <span className="font-bold text-gray-800 dark:text-slate-200 text-xs">Daily Stops</span>
               </div>
-              <span className="text-[10px] text-gray-400">Drag / Click to Edit</span>
+              <span className="text-[10px] text-gray-400">Drag / Resize / Edit</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="w-4 h-4 rounded-md bg-amber-600 flex items-center justify-center text-[9px] text-white font-black shadow-xs">
+                  <Bed size={10} strokeWidth={2.5} />
+                </span>
+                <span className="font-bold text-gray-800 dark:text-slate-200 text-xs">Multi-Day Stays</span>
+              </div>
+              <span className="text-[10px] text-gray-400">Drag edges to extend</span>
             </div>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -1598,9 +1968,14 @@ export function TourAgendaModal({
         <div className="flex items-center gap-2 bg-amber-500/10 border border-amber-500/40 px-3 py-1.5 rounded-2xl animate-in fade-in duration-150">
           <span className="text-xs font-black text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
             <Sparkles size={14} className="text-amber-500 animate-spin" />
-            Schedule Modified: {modifiedEvent.type === 'itinerary' 
-              ? format(modifiedEvent.start, 'MMM dd, yyyy')
-              : `${format(modifiedEvent.start, 'MMM dd')} – ${format(modifiedEvent.end, 'MMM dd, yyyy')}`}
+            {(() => {
+              const sKey = formatLocalDayKey(modifiedEvent.start);
+              const eKey = formatLocalDayKey(modifiedEvent.end || modifiedEvent.start);
+              const daysCount = Math.max(1, diffDayKeys(eKey, sKey) + 1);
+              return daysCount > 1
+                ? `Schedule Modified: ${format(modifiedEvent.start, 'MMM dd')} – ${format(modifiedEvent.end, 'MMM dd, yyyy')} (${daysCount}d)`
+                : `Schedule Modified: ${format(modifiedEvent.start, 'MMM dd, yyyy')}`;
+            })()}
           </span>
           <button
             onClick={handleResetModified}
@@ -1713,7 +2088,7 @@ export function TourAgendaModal({
                   </>
                 ) : selectedEvent.entityType === 'itinerary' ? (
                   <>
-                    <MapPin size={18} className="text-amber-500" /> Edit Itinerary Stop
+                    <Bed size={18} className="text-amber-500" /> {itineraryForm.days.length > 1 ? 'Edit Hotel Stay' : 'Edit Itinerary Stop'}
                   </>
                 ) : (
                   <>
@@ -1833,235 +2208,522 @@ export function TourAgendaModal({
               </form>
             )}
 
-            {/* 2. ITINERARY STOP EDIT FORM */}
-            {selectedEvent.entityType === 'itinerary' && (
-              <form 
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  handleSaveItineraryDrawer(e);
-                }} 
-                className="space-y-4"
-              >
-                <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-2xl flex items-center justify-between">
-                  <span className="text-xs font-black uppercase text-amber-800 dark:text-amber-300">
-                    Day {itineraryForm.dayNumber} Stop
-                  </span>
-                  <span className="text-xs font-bold text-amber-700 dark:text-amber-400">
-                    {itineraryForm.date ? format(parseLocalDate(itineraryForm.date), 'EEE, MMM dd') : ''}
-                  </span>
-                </div>
+            {/* 2. ITINERARY STOP / MULTI-DAY HOTEL STAY EDIT FORM */}
+            {selectedEvent.entityType === 'itinerary' && (() => {
+              const editDaysCount = Math.max(1, itineraryForm.days.length || (itineraryForm.startDate && itineraryForm.endDate ? diffDayKeys(itineraryForm.endDate, itineraryForm.startDate) + 1 : 1));
+              const isMultiDayEdit = editDaysCount > 1;
+              const checkoutDateStr = itineraryForm.endDate ? addDaysToKey(itineraryForm.endDate, 1) : '';
+              const activeDayDraft = activeEditStayDay || {
+                dayNumber: selectedEvent?.stay?.startDayNumber || 1,
+                date: itineraryForm.startDate,
+                locationDetails: '',
+                activities: '',
+                activityItems: [],
+                coordinates: itineraryForm.coordinates
+              };
+              const editHotelSuggestions = getQuickHotelSuggestions(
+                activeTrip?.itinerary || [],
+                itineraryForm.startDate,
+                hotels,
+                itineraryForm.hotel
+              );
+              const selectedHotelObj = resolveHotelObject(itineraryForm.hotel, hotels);
 
-                <div className="grid grid-cols-3 gap-2">
-                  <div>
-                    <label className="block text-xs font-bold text-gray-700 dark:text-slate-300 mb-1">
-                      Day #
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      value={itineraryForm.dayNumber}
-                      onChange={(e) => setItineraryForm({ ...itineraryForm, dayNumber: e.target.value })}
-                      className="w-full px-3 py-2 bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl font-bold text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500"
-                      required
-                    />
-                  </div>
-                  <div className="col-span-2">
-                    <label className="block text-xs font-bold text-gray-700 dark:text-slate-300 mb-1">
-                      Stop Date *
-                    </label>
-                    <input
-                      type="date"
-                      value={itineraryForm.date}
-                      onChange={(e) => setItineraryForm({ ...itineraryForm, date: e.target.value })}
-                      className="w-full px-3 py-2 bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl font-bold text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500"
-                      required
-                    />
-                  </div>
-                </div>
+              const applyQuickHotelToEdit = (hotelObj) => {
+                if (!hotelObj) return;
+                setItineraryForm((prev) => {
+                  const formattedLoc = formatStopLocation(hotelObj);
+                  const hotelCoords = (hotelObj.coordinates && hotelObj.coordinates.lat && hotelObj.coordinates.lng)
+                    ? { lat: Number(hotelObj.coordinates.lat), lng: Number(hotelObj.coordinates.lng) }
+                    : prev.coordinates;
+                  return {
+                    ...prev,
+                    hotel: hotelObj._id,
+                    coordinates: hotelCoords,
+                    days: prev.days.map((d) => ({
+                      ...d,
+                      coordinates: hotelCoords || d.coordinates,
+                      locationDetails: (!d.locationDetails || !d.locationDetails.trim()) && formattedLoc
+                        ? formattedLoc
+                        : d.locationDetails
+                    }))
+                  };
+                });
+              };
 
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 dark:text-slate-300 mb-1">
-                    Destination / Location Details
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="e.g., Antananarivo - Andasibe"
-                    value={itineraryForm.locationDetails}
-                    onChange={(e) => setItineraryForm({ ...itineraryForm, locationDetails: e.target.value })}
-                    className="w-full px-3.5 py-2.5 bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl font-bold text-sm text-gray-900 dark:text-white outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 dark:text-slate-300 mb-1">
-                    Hotel Accommodation
-                  </label>
-                  <HotelSelect
-                    value={itineraryForm.hotel}
-                    onChange={(hotelId, hotelObj) => {
-                      setItineraryForm(prev => {
-                        const updated = { ...prev, hotel: hotelId };
-                        if (hotelObj) {
-                          if (hotelObj.coordinates && hotelObj.coordinates.lat && hotelObj.coordinates.lng) {
-                            updated.coordinates = {
-                              lat: Number(hotelObj.coordinates.lat),
-                              lng: Number(hotelObj.coordinates.lng)
-                            };
-                          }
-                          const formattedLoc = formatStopLocation(hotelObj);
-                          if (formattedLoc && (!prev.locationDetails || !prev.locationDetails.trim())) {
-                            updated.locationDetails = formattedLoc;
-                          }
-                        }
-                        return updated;
-                      });
-                    }}
-                    label=""
-                    modalZIndex="z-[100080]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 dark:text-slate-300 mb-1.5">
-                    Activities & Highlights
-                  </label>
-                  <ActivityBuilder
-                    compact
-                    activityItems={itineraryForm.activityItems}
-                    activitiesText={itineraryForm.activities}
-                    hotelObj={hotels.find((h) => h._id === itineraryForm.hotel) || null}
-                    locationDetails={itineraryForm.locationDetails}
-                    onChange={(nextItems, nextText) =>
-                      setItineraryForm((prev) => ({
-                        ...prev,
-                        activityItems: nextItems,
-                        activities: nextText
-                      }))
-                    }
-                    onApplyCoordinates={(coords, title) => {
-                      setItineraryForm((prev) => ({ ...prev, coordinates: coords }));
-                      toast.success(`Pinned stop location to "${title}"`);
-                    }}
-                    dropdownZIndex="z-[100078]"
-                    modalZIndex="z-[100085]"
-                  />
-                </div>
-
-                {/* Linked Driver Schedule for This Stop Date */}
-                {(() => {
-                  const stopDayKey = toCalendarDayKey(itineraryForm.date);
-                  const linkedDrivers = getScheduledDriversForDay(stopDayKey, tripEvents, drivers);
-                  return (
-                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                          <Car size={13} className="text-brand-primary" />
-                          Scheduled Driver(s) ({linkedDrivers.length})
+              return (
+                <form 
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    handleSaveItineraryDrawer(e);
+                  }} 
+                  className="space-y-4"
+                >
+                  {/* Solid High-Contrast Stay Summary Banner */}
+                  <div className={`p-3.5 rounded-2xl flex items-center justify-between gap-2 shadow-sm ${
+                    isMultiDayEdit
+                      ? 'bg-amber-600 text-white'
+                      : 'bg-amber-400 text-amber-950'
+                  }`}>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-black uppercase tracking-wider">
+                          {isMultiDayEdit
+                            ? `Days ${activeDayDraft.dayNumber ? (itineraryForm.days[0]?.dayNumber || 1) : 1}–${(itineraryForm.days[0]?.dayNumber || 1) + editDaysCount - 1} • ${editDaysCount}-Day Stay`
+                            : `Day ${activeDayDraft.dayNumber || 1} Stop`}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const d = itineraryForm.date ? parseLocalDate(itineraryForm.date) : new Date();
-                            setSelectedEvent(null);
-                            openAssignModal({ start: d, end: d });
-                          }}
-                          className="px-2.5 py-1 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-brand-primary dark:hover:bg-brand-primary dark:hover:text-white text-[10px] font-black flex items-center gap-1 transition-colors"
-                        >
-                          <Plus size={11} /> Assign for Day
-                        </button>
                       </div>
-
-                      {linkedDrivers.length > 0 ? (
-                        <div className="space-y-1.5">
-                          {linkedDrivers.map((match) => {
-                            const TypeIcon = match.typeConfig.icon;
-                            return (
-                              <div
-                                key={match.event._id}
-                                onClick={() => handleSelectEvent({ ...match.event, driver: match.driver })}
-                                className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700 hover:border-brand-primary cursor-pointer flex items-center justify-between gap-2 transition-colors"
-                                title="Click to edit this driver assignment"
-                              >
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <span className={`px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider inline-flex items-center gap-1 shrink-0 ${match.typeConfig.solidBadgeClass}`}>
-                                    <TypeIcon size={9} />
-                                    {match.typeConfig.shortLabel}
-                                  </span>
-                                  <span className="text-xs font-black text-slate-900 dark:text-white truncate">
-                                    {match.driver.name}
-                                  </span>
-                                </div>
-                                <Edit2 size={12} className="text-slate-400 shrink-0" />
-                              </div>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <p className="text-xs text-slate-400 italic">
-                          No driver shift covers this stop date yet.
+                      {selectedHotelObj?.name && (
+                        <p className={`text-[11px] font-bold truncate mt-0.5 ${isMultiDayEdit ? 'text-amber-100' : 'text-amber-900'}`}>
+                          {selectedHotelObj.name}
+                          {checkoutDateStr && (
+                            <span className="opacity-85"> • Check-out {format(parseDayKeyLocal(checkoutDateStr), 'MMM dd')}</span>
+                          )}
                         </p>
                       )}
                     </div>
-                  );
-                })()}
-
-                {/* Location Map & Coordinates Picker for Editing Stop */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1.5">
-                      <MapIcon size={14} className="text-amber-500" />
-                      Stop Location Pin & Coordinates
-                    </label>
-                    {itineraryForm.coordinates && (
-                      <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-2 py-0.5 rounded-lg">
-                        {Number(itineraryForm.coordinates.lat).toFixed(4)}, {Number(itineraryForm.coordinates.lng).toFixed(4)}
-                      </span>
-                    )}
+                    <span className={`px-2.5 py-1 rounded-full text-[11px] font-black whitespace-nowrap shrink-0 ${
+                      isMultiDayEdit ? 'bg-stone-950 text-amber-300' : 'bg-amber-950 text-amber-200'
+                    }`}>
+                      {itineraryForm.startDate
+                        ? (isMultiDayEdit && itineraryForm.endDate
+                            ? `${format(parseDayKeyLocal(itineraryForm.startDate), 'MMM dd')} – ${format(parseDayKeyLocal(itineraryForm.endDate), 'MMM dd')}`
+                            : format(parseDayKeyLocal(itineraryForm.startDate), 'EEE, MMM dd'))
+                        : 'No date'}
+                    </span>
                   </div>
 
-                  <div className="h-36 w-full rounded-2xl overflow-hidden border border-gray-200 dark:border-slate-700 shadow-inner relative group bg-gray-100 dark:bg-slate-800">
-                    {isGoogleMapsLoaded ? (
-                      <>
-                        <GoogleMap
-                          mapContainerStyle={{ width: '100%', height: '100%', borderRadius: '1rem' }}
-                          center={itineraryForm.coordinates || { lat: -18.8792, lng: 47.5079 }}
-                          zoom={itineraryForm.coordinates ? 8 : 7}
-                          options={{ disableDefaultUI: true, zoomControl: false, draggable: false }}
+                  {/* Stay Dates & Duration Controls */}
+                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                        <Moon size={13} className="text-amber-600" /> Stay Dates & Duration
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!itineraryForm.startDate) return;
+                          const baseEnd = itineraryForm.endDate || itineraryForm.startDate;
+                          updateEditStayDateRange(itineraryForm.startDate, addDaysToKey(baseEnd, 1));
+                        }}
+                        className="px-2.5 py-1 rounded-full bg-slate-900 hover:bg-brand-primary dark:bg-amber-500 dark:text-slate-950 dark:hover:bg-amber-400 text-white text-[10px] font-black flex items-center gap-1 transition-colors shadow-2xs"
+                        title="Add 1 extra day/night at this same hotel"
+                      >
+                        <Plus size={11} strokeWidth={3} /> +1 Extra Day
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[10px] font-black uppercase tracking-wider text-gray-500 dark:text-slate-400 mb-1">
+                          Check-in / Start *
+                        </label>
+                        <input
+                          type="date"
+                          value={itineraryForm.startDate}
+                          onChange={(e) => {
+                            const nextStart = e.target.value;
+                            if (!nextStart) return;
+                            if (itineraryForm.days.length <= 1) {
+                              setItineraryForm((prev) => ({
+                                ...prev,
+                                startDate: nextStart,
+                                endDate: nextStart,
+                                days: prev.days.length > 0
+                                  ? [{ ...prev.days[0], date: nextStart }]
+                                  : [{ origIndex: null, _id: null, dayNumber: 1, date: nextStart, locationDetails: '', activities: '', activityItems: [], coordinates: prev.coordinates }]
+                              }));
+                              return;
+                            }
+                            if (itineraryForm.endDate && nextStart > itineraryForm.endDate) {
+                              const delta = diffDayKeys(nextStart, itineraryForm.startDate);
+                              setItineraryForm((prev) => ({
+                                ...prev,
+                                startDate: nextStart,
+                                endDate: addDaysToKey(prev.endDate, delta),
+                                days: prev.days.map((d) => ({
+                                  ...d,
+                                  date: d.date ? addDaysToKey(d.date, delta) : nextStart
+                                }))
+                              }));
+                              return;
+                            }
+                            updateEditStayDateRange(nextStart, itineraryForm.endDate || nextStart);
+                          }}
+                          className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl font-bold text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-black uppercase tracking-wider text-gray-500 dark:text-slate-400 mb-1">
+                          Last Day (Inclusive) *
+                        </label>
+                        <input
+                          type="date"
+                          min={itineraryForm.startDate || undefined}
+                          value={itineraryForm.endDate || itineraryForm.startDate}
+                          onChange={(e) => {
+                            const nextEnd = e.target.value;
+                            if (!nextEnd || !itineraryForm.startDate) return;
+                            updateEditStayDateRange(itineraryForm.startDate, nextEnd < itineraryForm.startDate ? itineraryForm.startDate : nextEnd);
+                          }}
+                          className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl font-bold text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500"
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    {/* Stepper + Quick Duration Chips */}
+                    <div className="flex items-center justify-between gap-2 pt-0.5 flex-wrap">
+                      <div className="inline-flex items-center gap-1.5 bg-white dark:bg-slate-900 px-2 py-1 rounded-full border border-slate-200 dark:border-slate-700">
+                        <button
+                          type="button"
+                          disabled={editDaysCount <= 1 || !itineraryForm.startDate}
+                          onClick={() => {
+                            if (editDaysCount <= 1 || !itineraryForm.startDate) return;
+                            updateEditStayDateRange(itineraryForm.startDate, addDaysToKey(itineraryForm.startDate, editDaysCount - 2));
+                          }}
+                          className="w-6 h-6 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 disabled:opacity-40 flex items-center justify-center text-slate-700 dark:text-slate-200 transition-colors"
+                          title="Shorten stay by 1 day"
                         >
-                          {itineraryForm.coordinates && (
-                            <MarkerF position={itineraryForm.coordinates} />
-                          )}
-                        </GoogleMap>
-                        <div 
-                          className="absolute inset-0 z-[10] cursor-pointer bg-black/5 hover:bg-black/15 transition-all flex items-start p-2"
-                          onClick={() => setExpandedMapMode('edit')}
+                          <Minus size={12} strokeWidth={2.8} />
+                        </button>
+                        <span className="text-xs font-black text-slate-900 dark:text-white px-2">
+                          {editDaysCount} {editDaysCount === 1 ? 'Day' : 'Days'}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={!itineraryForm.startDate}
+                          onClick={() => {
+                            if (!itineraryForm.startDate) return;
+                            updateEditStayDateRange(itineraryForm.startDate, addDaysToKey(itineraryForm.startDate, editDaysCount));
+                          }}
+                          className="w-6 h-6 rounded-full bg-slate-900 dark:bg-amber-500 hover:bg-brand-primary text-white dark:text-slate-950 flex items-center justify-center transition-colors"
+                          title="Extend stay by 1 day"
                         >
-                          <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur px-2.5 py-1.5 rounded-xl text-[11px] font-black text-gray-700 dark:text-gray-200 shadow-sm transition-transform group-hover:scale-105 flex items-center gap-1.5 border border-gray-100 dark:border-slate-800">
-                            <Maximize2 size={13} className="text-amber-500" /> Click to edit location on map
+                          <Plus size={12} strokeWidth={2.8} />
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        {[1, 2, 3, 4].map((dNum) => (
+                          <button
+                            key={dNum}
+                            type="button"
+                            disabled={!itineraryForm.startDate}
+                            onClick={() => {
+                              if (!itineraryForm.startDate) return;
+                              updateEditStayDateRange(itineraryForm.startDate, addDaysToKey(itineraryForm.startDate, dNum - 1));
+                            }}
+                            className={`px-2.5 py-1 rounded-full text-[10px] font-black transition-all ${
+                              editDaysCount === dNum
+                                ? 'bg-amber-600 text-white shadow-xs'
+                                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                            }`}
+                          >
+                            {dNum}d
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Hotel Accommodation (Shared Across Stay) + Same Hotel Quick-Pick */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-bold text-gray-700 dark:text-slate-300">
+                        Hotel Accommodation {isMultiDayEdit && <span className="text-amber-600 dark:text-amber-400 font-black">• All {editDaysCount} Days</span>}
+                      </label>
+                    </div>
+
+                    {/* Quick Same-Hotel Buttons */}
+                    {(editHotelSuggestions.previousHotel || editHotelSuggestions.tripHotels.length > 0) && (
+                      <div className="space-y-1.5">
+                        {editHotelSuggestions.previousHotel && (
+                          <button
+                            type="button"
+                            onClick={() => applyQuickHotelToEdit(editHotelSuggestions.previousHotel.hotelObj)}
+                            className="w-full px-3 py-2 rounded-xl bg-slate-900 hover:bg-brand-primary text-white text-xs font-bold flex items-center justify-between gap-2 transition-colors shadow-2xs"
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <Bed size={13} className="text-amber-400 shrink-0" />
+                              <span className="truncate">
+                                Same hotel as Day {editHotelSuggestions.previousHotel.dayNumber}: {editHotelSuggestions.previousHotel.name}
+                              </span>
+                            </span>
+                            {editHotelSuggestions.previousHotel.isConsecutive && (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[9px] font-black uppercase shrink-0">
+                                Merges Stay
+                              </span>
+                            )}
+                          </button>
+                        )}
+                        {editHotelSuggestions.tripHotels.filter((h) => !h.isPrevious).length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {editHotelSuggestions.tripHotels
+                              .filter((h) => !h.isPrevious)
+                              .slice(0, 4)
+                              .map((h) => (
+                                <button
+                                  key={h.hotelId}
+                                  type="button"
+                                  onClick={() => applyQuickHotelToEdit(h.hotelObj)}
+                                  className="px-2.5 py-1 rounded-full bg-slate-200 dark:bg-slate-800 hover:bg-amber-600 hover:text-white text-slate-800 dark:text-slate-200 text-[10px] font-black transition-colors flex items-center gap-1 max-w-full"
+                                >
+                                  <Bed size={10} className="shrink-0" />
+                                  <span className="truncate">{h.name}</span>
+                                </button>
+                              ))}
                           </div>
-                        </div>
-                      </>
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center text-xs text-gray-400">
-                        Loading Map...
+                        )}
                       </div>
                     )}
-                  </div>
-                </div>
 
-                <div className="pt-2">
-                  <button
-                    type="button"
-                    onClick={handleSaveItineraryDrawer}
-                    disabled={isSaving}
-                    className="w-full py-2.5 bg-amber-500 hover:bg-amber-600 text-white font-bold text-sm rounded-xl shadow-md shadow-amber-500/20 flex items-center justify-center gap-2 transition-all hover:-translate-y-0.5"
-                  >
-                    <Check size={16} /> {isSaving ? 'Saving...' : 'Save Itinerary Stop'}
-                  </button>
-                </div>
-              </form>
-            )}
+                    <HotelSelect
+                      value={itineraryForm.hotel}
+                      onChange={(hotelId, hotelObj) => {
+                        setItineraryForm(prev => {
+                          const formattedLoc = hotelObj ? formatStopLocation(hotelObj) : '';
+                          const hotelCoords = (hotelObj?.coordinates && hotelObj.coordinates.lat && hotelObj.coordinates.lng)
+                            ? { lat: Number(hotelObj.coordinates.lat), lng: Number(hotelObj.coordinates.lng) }
+                            : prev.coordinates;
+
+                          return {
+                            ...prev,
+                            hotel: hotelId,
+                            coordinates: hotelCoords,
+                            days: prev.days.map((d) => ({
+                              ...d,
+                              coordinates: hotelObj ? (hotelCoords || d.coordinates) : d.coordinates,
+                              locationDetails: formattedLoc && (!d.locationDetails || !d.locationDetails.trim())
+                                ? formattedLoc
+                                : d.locationDetails
+                            }))
+                          };
+                        });
+                      }}
+                      label=""
+                      modalZIndex="z-[100080]"
+                    />
+                  </div>
+
+                  {/* Per-Day Tabs When Stay Spans Multiple Days */}
+                  {isMultiDayEdit && (
+                    <div className="space-y-2 pt-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          Daily Plan ({itineraryForm.days.length} Days)
+                        </span>
+                        {selectedEvent?.stay?.isMultiDay &&
+                          activeDayDraft.origIndex !== null &&
+                          activeDayDraft.origIndex !== undefined && (
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => handleSplitDayFromStay(itineraryForm.activeDayOffset)}
+                              className="px-2.5 py-1 rounded-full bg-slate-200 dark:bg-slate-800 hover:bg-brand-primary hover:text-white text-slate-700 dark:text-slate-200 text-[10px] font-black flex items-center gap-1 transition-colors"
+                              title="Detach this day so you can assign a different hotel to it"
+                            >
+                              <Split size={10} /> Different Hotel on Day {activeDayDraft.dayNumber}
+                            </button>
+                          )}
+                      </div>
+                      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 custom-scrollbar">
+                        {itineraryForm.days.map((dayDraft, offset) => {
+                          const isActiveTab = offset === itineraryForm.activeDayOffset;
+                          const actCount = Array.isArray(dayDraft.activityItems) ? dayDraft.activityItems.length : 0;
+                          return (
+                            <button
+                              key={`${dayDraft.date}-${offset}`}
+                              type="button"
+                              onClick={() => setItineraryForm((prev) => ({ ...prev, activeDayOffset: offset }))}
+                              className={`px-3 py-1.5 rounded-full text-[11px] font-black whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-all ${
+                                isActiveTab
+                                  ? 'bg-slate-900 text-white dark:bg-amber-500 dark:text-slate-950 shadow-sm'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                              }`}
+                            >
+                              <span>Day {dayDraft.dayNumber || offset + 1}</span>
+                              {dayDraft.date && (
+                                <span className="opacity-75 text-[10px]">
+                                  {format(parseDayKeyLocal(dayDraft.date), 'MMM d')}
+                                </span>
+                              )}
+                              {actCount > 0 && (
+                                <span className={`px-1.5 py-0.2 rounded-full text-[9px] font-black ${
+                                  isActiveTab ? 'bg-amber-400 text-slate-950' : 'bg-slate-900 text-white dark:bg-slate-600'
+                                }`}>
+                                  {actCount}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Active Day's Location Details */}
+                  <div>
+                    <label className="block text-xs font-bold text-gray-700 dark:text-slate-300 mb-1">
+                      Destination / Location Details {isMultiDayEdit ? `(Day ${activeDayDraft.dayNumber})` : ''}
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g., Antananarivo - Andasibe"
+                      value={activeDayDraft.locationDetails || ''}
+                      onChange={(e) => updateActiveEditDay({ locationDetails: e.target.value })}
+                      className="w-full px-3.5 py-2.5 bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl font-bold text-sm text-gray-900 dark:text-white outline-none focus:border-amber-500"
+                    />
+                  </div>
+
+                  {/* Active Day's Activities */}
+                  <div>
+                    <label className="block text-xs font-bold text-gray-700 dark:text-slate-300 mb-1.5">
+                      Activities & Highlights {isMultiDayEdit && activeDayDraft.date ? `• ${format(parseDayKeyLocal(activeDayDraft.date), 'MMM d')}` : ''}
+                    </label>
+                    <ActivityBuilder
+                      compact
+                      activityItems={activeDayDraft.activityItems || []}
+                      activitiesText={activeDayDraft.activities || ''}
+                      hotelObj={selectedHotelObj}
+                      locationDetails={activeDayDraft.locationDetails || ''}
+                      onChange={(nextItems, nextText) =>
+                        updateActiveEditDay({
+                          activityItems: nextItems,
+                          activities: nextText
+                        })
+                      }
+                      onApplyCoordinates={(coords, title) => {
+                        updateActiveEditDay({ coordinates: coords });
+                        toast.success(`Pinned stop location to "${title}"`);
+                      }}
+                      dropdownZIndex="z-[100078]"
+                      modalZIndex="z-[100085]"
+                    />
+                  </div>
+
+                  {/* Linked Driver Schedule for Active Day Date */}
+                  {(() => {
+                    const stopDayKey = toCalendarDayKey(activeDayDraft.date || itineraryForm.startDate);
+                    const linkedDrivers = getScheduledDriversForDay(stopDayKey, tripEvents, drivers);
+                    return (
+                      <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                            <Car size={13} className="text-brand-primary" />
+                            Scheduled Driver(s) {isMultiDayEdit && activeDayDraft.date ? `(${format(parseDayKeyLocal(activeDayDraft.date), 'MMM d')})` : ''} ({linkedDrivers.length})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const d = stopDayKey ? parseDayKeyLocal(stopDayKey) : new Date();
+                              setSelectedEvent(null);
+                              openAssignModal({ start: d, end: d });
+                            }}
+                            className="px-2.5 py-1 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-brand-primary dark:hover:bg-brand-primary dark:hover:text-white text-[10px] font-black flex items-center gap-1 transition-colors"
+                          >
+                            <Plus size={11} /> Assign for Day
+                          </button>
+                        </div>
+
+                        {linkedDrivers.length > 0 ? (
+                          <div className="space-y-1.5">
+                            {linkedDrivers.map((match) => {
+                              const TypeIcon = match.typeConfig.icon;
+                              return (
+                                <div
+                                  key={match.event._id}
+                                  onClick={() => handleSelectEvent({ ...match.event, driver: match.driver })}
+                                  className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700 hover:border-brand-primary cursor-pointer flex items-center justify-between gap-2 transition-colors"
+                                  title="Click to edit this driver assignment"
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className={`px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider inline-flex items-center gap-1 shrink-0 ${match.typeConfig.solidBadgeClass}`}>
+                                      <TypeIcon size={9} />
+                                      {match.typeConfig.shortLabel}
+                                    </span>
+                                    <span className="text-xs font-black text-slate-900 dark:text-white truncate">
+                                      {match.driver.name}
+                                    </span>
+                                  </div>
+                                  <Edit2 size={12} className="text-slate-400 shrink-0" />
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <p className="text-xs text-slate-400 italic">
+                            No driver shift covers this stop date yet.
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {/* Location Map & Coordinates Picker for Editing Stop */}
+                  {(() => {
+                    const dayCoords = activeDayDraft.coordinates || itineraryForm.coordinates;
+                    return (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1.5">
+                            <MapIcon size={14} className="text-amber-500" />
+                            Stop Location Pin & Coordinates
+                          </label>
+                          {dayCoords && (
+                            <span className="text-[11px] font-mono font-bold text-amber-950 dark:text-amber-950 bg-amber-400 px-2 py-0.5 rounded-lg">
+                              {Number(dayCoords.lat).toFixed(4)}, {Number(dayCoords.lng).toFixed(4)}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="h-36 w-full rounded-2xl overflow-hidden border border-gray-200 dark:border-slate-700 shadow-inner relative group bg-gray-100 dark:bg-slate-800">
+                          {isGoogleMapsLoaded ? (
+                            <>
+                              <GoogleMap
+                                mapContainerStyle={{ width: '100%', height: '100%', borderRadius: '1rem' }}
+                                center={dayCoords || { lat: -18.8792, lng: 47.5079 }}
+                                zoom={dayCoords ? 8 : 7}
+                                options={{ disableDefaultUI: true, zoomControl: false, draggable: false }}
+                              >
+                                {dayCoords && (
+                                  <MarkerF position={dayCoords} />
+                                )}
+                              </GoogleMap>
+                              <div 
+                                className="absolute inset-0 z-[10] cursor-pointer bg-black/5 hover:bg-black/15 transition-all flex items-start p-2"
+                                onClick={() => setExpandedMapMode('edit')}
+                              >
+                                <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur px-2.5 py-1.5 rounded-xl text-[11px] font-black text-gray-700 dark:text-gray-200 shadow-sm transition-transform group-hover:scale-105 flex items-center gap-1.5 border border-gray-100 dark:border-slate-800">
+                                  <Maximize2 size={13} className="text-amber-500" /> Click to edit location on map
+                                </div>
+                              </div>
+                            </>
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-xs text-gray-400">
+                              Loading Map...
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  <div className="pt-2">
+                    <button
+                      type="button"
+                      onClick={handleSaveItineraryDrawer}
+                      disabled={isSaving}
+                      className="w-full py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-black text-sm rounded-xl shadow-md shadow-amber-600/20 flex items-center justify-center gap-2 transition-all hover:-translate-y-0.5"
+                    >
+                      <Check size={16} /> {isSaving ? 'Saving...' : (isMultiDayEdit ? `Save ${editDaysCount}-Day Hotel Stay` : 'Save Itinerary Stop')}
+                    </button>
+                  </div>
+                </form>
+              );
+            })()}
 
             {/* 3. DRIVER ASSIGNMENT EDIT FORM */}
             {selectedEvent.entityType === 'driver' && (
@@ -2166,14 +2828,35 @@ export function TourAgendaModal({
               </button>
             )}
 
-            {selectedEvent.entityType === 'itinerary' && (
-              <button
-                type="button"
-                onClick={() => handleDeleteItineraryStop(selectedEvent.itineraryIndex)}
-                className="w-full py-2.5 bg-red-50 hover:bg-red-100 dark:bg-red-950/40 dark:hover:bg-red-900/40 text-red-600 dark:text-red-400 font-bold text-xs rounded-xl flex items-center justify-center gap-2 transition-all"
-              >
-                <Trash2 size={14} /> Remove Itinerary Stop
-              </button>
+            {selectedEvent.entityType === 'itinerary' && selectedEvent.stay && (
+              selectedEvent.stay.isMultiDay ? (
+                <div className="space-y-2">
+                  {activeEditStayDay?.origIndex !== null && activeEditStayDay?.origIndex !== undefined && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteItineraryStay(selectedEvent.stay, activeEditStayDay.origIndex)}
+                      className="w-full py-2 bg-slate-100 hover:bg-red-600 hover:text-white dark:bg-slate-800 dark:hover:bg-red-600 text-slate-700 dark:text-slate-200 font-bold text-xs rounded-xl flex items-center justify-center gap-2 transition-all"
+                    >
+                      <Trash2 size={13} /> Remove Day {activeEditStayDay.dayNumber} Only
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteItineraryStay(selectedEvent.stay, null)}
+                    className="w-full py-2.5 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-2 transition-all shadow-sm"
+                  >
+                    <Trash2 size={14} /> Remove Entire {selectedEvent.stay.dayCount}-Day Stay
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleDeleteItineraryStay(selectedEvent.stay, null)}
+                  className="w-full py-2.5 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-2 transition-all shadow-sm"
+                >
+                  <Trash2 size={14} /> Remove Itinerary Stop
+                </button>
+              )
             )}
 
             {selectedEvent.entityType === 'driver' && (
@@ -2317,196 +3000,384 @@ export function TourAgendaModal({
         document.body
       )}
 
-      {/* Add Itinerary Stop Dialog */}
+      {/* Add Itinerary Stop / Multi-Day Hotel Stay Dialog */}
       {isAddStopModalOpen && createPortal(
-        <div 
-          className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100060] flex items-center justify-center p-4"
-          onClick={() => {
-            setIsAddStopModalOpen(false);
-            setExpandedMapMode(null);
-          }}
-        >
-          <div 
-            className="bg-white dark:bg-slate-900 rounded-[2rem] p-6 md:p-8 max-w-lg w-full shadow-2xl border border-gray-100 dark:border-slate-800 animate-in fade-in zoom-in duration-200 max-h-[92vh] flex flex-col"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between mb-5 shrink-0">
-              <h2 className="text-xl font-black text-gray-900 dark:text-white flex items-center gap-2">
-                <MapPin size={22} className="text-amber-500" /> Add Itinerary Stop
-              </h2>
-              <button 
-                type="button"
-                onClick={() => {
-                  setIsAddStopModalOpen(false);
-                  setExpandedMapMode(null);
-                }}
-                className="p-2 text-gray-400 hover:text-gray-600 bg-gray-50 dark:bg-slate-800 rounded-full transition-colors"
-              >
-                <X size={18} />
-              </button>
-            </div>
+        (() => {
+          const newStopDays = newStopForm.startDate
+            ? Math.max(1, diffDayKeys(newStopForm.endDate || newStopForm.startDate, newStopForm.startDate) + 1)
+            : 1;
+          const isNewMultiDay = newStopDays > 1;
+          const newCheckoutKey = newStopForm.endDate
+            ? addDaysToKey(newStopForm.endDate, 1)
+            : (newStopForm.startDate ? addDaysToKey(newStopForm.startDate, 1) : '');
+          const quickSuggestions = getQuickHotelSuggestions(
+            activeTrip?.itinerary || [],
+            newStopForm.startDate,
+            hotels,
+            ''
+          );
 
-            <form 
-              onSubmit={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                handleAddStopSubmit(e);
-              }} 
-              className="space-y-4 overflow-y-auto pr-1 flex-1 min-h-0"
+          const applyQuickHotelToNew = (hotelObj) => {
+            if (!hotelObj) return;
+            setNewStopForm((prev) => {
+              const updated = { ...prev, hotel: hotelObj._id };
+              if (hotelObj.coordinates && hotelObj.coordinates.lat && hotelObj.coordinates.lng) {
+                updated.coordinates = {
+                  lat: Number(hotelObj.coordinates.lat),
+                  lng: Number(hotelObj.coordinates.lng)
+                };
+              }
+              const formattedLoc = formatStopLocation(hotelObj);
+              if (formattedLoc && (!prev.locationDetails || !prev.locationDetails.trim())) {
+                updated.locationDetails = formattedLoc;
+              }
+              return updated;
+            });
+          };
+
+          const setNewStopDuration = (days) => {
+            if (!newStopForm.startDate) return;
+            const safeDays = Math.max(1, Math.min(90, days));
+            setNewStopForm((prev) => ({
+              ...prev,
+              endDate: addDaysToKey(prev.startDate, safeDays - 1)
+            }));
+          };
+
+          return (
+            <div 
+              className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100060] flex items-center justify-center p-4"
+              onClick={() => {
+                setIsAddStopModalOpen(false);
+                setExpandedMapMode(null);
+              }}
             >
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 dark:text-slate-300 mb-1">
-                    Day #
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    value={newStopForm.dayNumber}
-                    onChange={(e) => setNewStopForm({ ...newStopForm, dayNumber: e.target.value })}
-                    className="w-full px-3 py-2 bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl font-bold text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500"
-                    required
-                  />
-                </div>
-                <div className="col-span-2">
-                  <label className="block text-xs font-bold text-gray-700 dark:text-slate-300 mb-1">
-                    Date *
-                  </label>
-                  <input
-                    type="date"
-                    value={newStopForm.date}
-                    onChange={(e) => setNewStopForm({ ...newStopForm, date: e.target.value })}
-                    className="w-full px-3 py-2 bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl font-bold text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-gray-700 dark:text-slate-300 mb-1">
-                  Destination / Location Details
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g., Antananarivo - Antsirabe"
-                  value={newStopForm.locationDetails}
-                  onChange={(e) => setNewStopForm({ ...newStopForm, locationDetails: e.target.value })}
-                  className="w-full px-3.5 py-2.5 bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl font-semibold text-sm text-gray-900 dark:text-white outline-none focus:border-amber-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-gray-700 dark:text-slate-300 mb-1">
-                  Hotel Accommodation
-                </label>
-                <HotelSelect
-                  value={newStopForm.hotel}
-                  onChange={(hotelId, hotelObj) => {
-                    setNewStopForm(prev => {
-                      const updated = { ...prev, hotel: hotelId };
-                      if (hotelObj) {
-                        if (hotelObj.coordinates && hotelObj.coordinates.lat && hotelObj.coordinates.lng) {
-                          updated.coordinates = {
-                            lat: Number(hotelObj.coordinates.lat),
-                            lng: Number(hotelObj.coordinates.lng)
-                          };
-                        }
-                        const formattedLoc = formatStopLocation(hotelObj);
-                        if (formattedLoc && (!prev.locationDetails || !prev.locationDetails.trim())) {
-                          updated.locationDetails = formattedLoc;
-                        }
-                      }
-                      return updated;
-                    });
-                  }}
-                  label=""
-                  modalZIndex="z-[100080]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-gray-700 dark:text-slate-300 mb-1.5">
-                  Activities & Highlights
-                </label>
-                <ActivityBuilder
-                  compact
-                  activityItems={newStopForm.activityItems}
-                  activitiesText={newStopForm.activities}
-                  hotelObj={hotels.find((h) => h._id === newStopForm.hotel) || null}
-                  locationDetails={newStopForm.locationDetails}
-                  onChange={(nextItems, nextText) =>
-                    setNewStopForm((prev) => ({
-                      ...prev,
-                      activityItems: nextItems,
-                      activities: nextText
-                    }))
-                  }
-                  onApplyCoordinates={(coords, title) => {
-                    setNewStopForm((prev) => ({ ...prev, coordinates: coords }));
-                    toast.success(`Pinned stop location to "${title}"`);
-                  }}
-                  dropdownZIndex="z-[100078]"
-                  modalZIndex="z-[100085]"
-                />
-              </div>
-
-              {/* Location Map & Coordinates Picker for New Stop */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1.5">
-                    <MapIcon size={14} className="text-amber-500" />
-                    Exact Coordinates on Map
-                  </label>
-                  {newStopForm.coordinates && (
-                    <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-2 py-0.5 rounded-lg">
-                      {Number(newStopForm.coordinates.lat).toFixed(4)}, {Number(newStopForm.coordinates.lng).toFixed(4)}
-                    </span>
-                  )}
+              <div 
+                className="bg-white dark:bg-slate-900 rounded-[2rem] p-6 md:p-8 max-w-lg w-full shadow-2xl border border-gray-100 dark:border-slate-800 animate-in fade-in zoom-in duration-200 max-h-[92vh] flex flex-col"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between mb-5 shrink-0">
+                  <div>
+                    <h2 className="text-xl font-black text-gray-900 dark:text-white flex items-center gap-2">
+                      <Bed size={22} className="text-amber-500" /> {isNewMultiDay ? `Add ${newStopDays}-Day Hotel Stay` : 'Add Stop / Hotel Stay'}
+                    </h2>
+                    <p className="text-xs font-semibold text-gray-400 mt-0.5">
+                      Stay 1 day or span multiple consecutive days in the same hotel
+                    </p>
+                  </div>
+                  <button 
+                    type="button"
+                    onClick={() => {
+                      setIsAddStopModalOpen(false);
+                      setExpandedMapMode(null);
+                    }}
+                    className="p-2 text-gray-400 hover:text-gray-600 bg-gray-50 dark:bg-slate-800 rounded-full transition-colors"
+                  >
+                    <X size={18} />
+                  </button>
                 </div>
 
-                <div className="h-40 w-full rounded-2xl overflow-hidden border border-gray-200 dark:border-slate-700 shadow-inner relative group bg-gray-100 dark:bg-slate-800">
-                  {isGoogleMapsLoaded ? (
-                    <>
-                      <GoogleMap
-                        mapContainerStyle={{ width: '100%', height: '100%', borderRadius: '1rem' }}
-                        center={newStopForm.coordinates || { lat: -18.8792, lng: 47.5079 }}
-                        zoom={newStopForm.coordinates ? 8 : 7}
-                        options={{ disableDefaultUI: true, zoomControl: false, draggable: false }}
-                      >
-                        {newStopForm.coordinates && (
-                          <MarkerF position={newStopForm.coordinates} />
-                        )}
-                      </GoogleMap>
-                      <div 
-                        className="absolute inset-0 z-[10] cursor-pointer bg-black/5 hover:bg-black/15 transition-all flex items-start justify-between p-2.5"
-                        onClick={() => setExpandedMapMode('new')}
-                      >
-                        <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur px-3 py-1.5 rounded-xl text-xs font-black text-gray-700 dark:text-gray-200 shadow-sm transition-transform group-hover:scale-105 flex items-center gap-1.5 border border-gray-100 dark:border-slate-800">
-                          <Maximize2 size={13} className="text-amber-500" /> Click to expand and pinpoint location
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center text-xs text-gray-400">
-                      Loading Map...
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="pt-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleAddStopSubmit}
-                  disabled={isSaving}
-                  className="w-full py-3 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-xl shadow-lg shadow-amber-500/20 transition-all hover:-translate-y-0.5"
+                <form 
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    handleAddStopSubmit(e);
+                  }} 
+                  className="space-y-4 overflow-y-auto pr-1 flex-1 min-h-0"
                 >
-                  {isSaving ? 'Saving...' : 'Confirm Itinerary Stop'}
-                </button>
+                  {/* Stay Dates & Multi-Day Duration Picker */}
+                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700 space-y-3">
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[10px] font-black uppercase tracking-wider text-gray-500 dark:text-slate-400 mb-1">
+                          Check-in / Start Date *
+                        </label>
+                        <input
+                          type="date"
+                          value={newStopForm.startDate}
+                          onChange={(e) => {
+                            const nextStart = e.target.value;
+                            setNewStopForm((prev) => ({
+                              ...prev,
+                              startDate: nextStart,
+                              endDate: prev.endDate && prev.endDate >= nextStart ? prev.endDate : nextStart
+                            }));
+                          }}
+                          className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl font-bold text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-black uppercase tracking-wider text-gray-500 dark:text-slate-400 mb-1">
+                          Last Day (Inclusive) *
+                        </label>
+                        <input
+                          type="date"
+                          min={newStopForm.startDate || undefined}
+                          value={newStopForm.endDate || newStopForm.startDate}
+                          onChange={(e) => {
+                            const nextEnd = e.target.value;
+                            setNewStopForm((prev) => ({
+                              ...prev,
+                              endDate: nextEnd >= prev.startDate ? nextEnd : prev.startDate
+                            }));
+                          }}
+                          className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl font-bold text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500"
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="inline-flex items-center gap-1.5 bg-white dark:bg-slate-900 px-2 py-1 rounded-full border border-slate-200 dark:border-slate-700">
+                        <button
+                          type="button"
+                          disabled={newStopDays <= 1}
+                          onClick={() => setNewStopDuration(newStopDays - 1)}
+                          className="w-6 h-6 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 disabled:opacity-40 flex items-center justify-center text-slate-700 dark:text-slate-200 transition-colors"
+                          title="Decrease stay by 1 day"
+                        >
+                          <Minus size={12} strokeWidth={2.8} />
+                        </button>
+                        <span className="text-xs font-black text-slate-900 dark:text-white px-2">
+                          {newStopDays} {newStopDays === 1 ? 'Day' : 'Days'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setNewStopDuration(newStopDays + 1)}
+                          className="w-6 h-6 rounded-full bg-slate-900 dark:bg-amber-500 hover:bg-brand-primary text-white dark:text-slate-950 flex items-center justify-center transition-colors"
+                          title="Increase stay by 1 day"
+                        >
+                          <Plus size={12} strokeWidth={2.8} />
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        {[1, 2, 3, 4, 5].map((dNum) => (
+                          <button
+                            key={dNum}
+                            type="button"
+                            onClick={() => setNewStopDuration(dNum)}
+                            className={`px-2.5 py-1 rounded-full text-[10px] font-black transition-all ${
+                              newStopDays === dNum
+                                ? 'bg-amber-600 text-white shadow-xs'
+                                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                            }`}
+                          >
+                            {dNum}d
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {isNewMultiDay && newStopForm.startDate && (
+                      <div className="px-3 py-2 rounded-xl bg-amber-600 text-white text-[11px] font-black flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5">
+                          <Moon size={12} /> {newStopDays}-Day / {newStopDays}-Night Hotel Stay
+                        </span>
+                        <span className="text-amber-100 font-bold">
+                          Check-out {format(parseDayKeyLocal(newCheckoutKey), 'MMM dd')}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Hotel Accommodation + Same Hotel Quick-Pick */}
+                  <div className="space-y-2">
+                    <label className="block text-xs font-bold text-gray-700 dark:text-slate-300">
+                      Hotel Accommodation {isNewMultiDay && <span className="text-amber-600 dark:text-amber-400 font-black">• Applied to all {newStopDays} days</span>}
+                    </label>
+
+                    {(quickSuggestions.previousHotel || quickSuggestions.tripHotels.length > 0) && (
+                      <div className="space-y-1.5">
+                        {quickSuggestions.previousHotel && (() => {
+                          const isPrevPicked = newStopForm.hotel === quickSuggestions.previousHotel.hotelId;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => applyQuickHotelToNew(quickSuggestions.previousHotel.hotelObj)}
+                              className={`w-full px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between gap-2 transition-colors shadow-2xs ${
+                                isPrevPicked
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-slate-900 hover:bg-brand-primary text-white'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                {isPrevPicked ? <Check size={13} strokeWidth={3} className="shrink-0" /> : <Bed size={13} className="text-amber-400 shrink-0" />}
+                                <span className="truncate">
+                                  Same hotel as Day {quickSuggestions.previousHotel.dayNumber}: {quickSuggestions.previousHotel.name}
+                                </span>
+                              </span>
+                              {quickSuggestions.previousHotel.isConsecutive && (
+                                <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase shrink-0 ${
+                                  isPrevPicked ? 'bg-white text-emerald-700' : 'bg-amber-500 text-slate-950'
+                                }`}>
+                                  Continues Stay
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })()}
+
+                        {quickSuggestions.tripHotels.filter((h) => !h.isPrevious).length > 0 && (
+                          <div className="flex items-center flex-wrap gap-1.5">
+                            <span className="text-[10px] font-bold text-slate-400 uppercase">Also on trip:</span>
+                            {quickSuggestions.tripHotels
+                              .filter((h) => !h.isPrevious)
+                              .slice(0, 4)
+                              .map((h) => {
+                                const isPicked = newStopForm.hotel === h.hotelId;
+                                return (
+                                  <button
+                                    key={h.hotelId}
+                                    type="button"
+                                    onClick={() => applyQuickHotelToNew(h.hotelObj)}
+                                    className={`px-2.5 py-1 rounded-full text-[10px] font-black transition-colors flex items-center gap-1 max-w-full ${
+                                      isPicked
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'bg-slate-200 dark:bg-slate-800 hover:bg-amber-600 hover:text-white text-slate-800 dark:text-slate-200'
+                                    }`}
+                                  >
+                                    <Bed size={10} className="shrink-0" />
+                                    <span className="truncate">{h.name}</span>
+                                  </button>
+                                );
+                              })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <HotelSelect
+                      value={newStopForm.hotel}
+                      onChange={(hotelId, hotelObj) => {
+                        setNewStopForm(prev => {
+                          const updated = { ...prev, hotel: hotelId };
+                          if (hotelObj) {
+                            if (hotelObj.coordinates && hotelObj.coordinates.lat && hotelObj.coordinates.lng) {
+                              updated.coordinates = {
+                                lat: Number(hotelObj.coordinates.lat),
+                                lng: Number(hotelObj.coordinates.lng)
+                              };
+                            }
+                            const formattedLoc = formatStopLocation(hotelObj);
+                            if (formattedLoc && (!prev.locationDetails || !prev.locationDetails.trim())) {
+                              updated.locationDetails = formattedLoc;
+                            }
+                          }
+                          return updated;
+                        });
+                      }}
+                      label=""
+                      modalZIndex="z-[100080]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-gray-700 dark:text-slate-300 mb-1">
+                      Destination / Location Details
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g., Antananarivo - Antsirabe"
+                      value={newStopForm.locationDetails}
+                      onChange={(e) => setNewStopForm({ ...newStopForm, locationDetails: e.target.value })}
+                      className="w-full px-3.5 py-2.5 bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl font-semibold text-sm text-gray-900 dark:text-white outline-none focus:border-amber-500"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="block text-xs font-bold text-gray-700 dark:text-slate-300">
+                        Activities & Highlights {isNewMultiDay ? '(First Day)' : ''}
+                      </label>
+                      {isNewMultiDay && (
+                        <span className="text-[10px] font-semibold text-slate-400">
+                          Customize each day individually after adding
+                        </span>
+                      )}
+                    </div>
+                    <ActivityBuilder
+                      compact
+                      activityItems={newStopForm.activityItems}
+                      activitiesText={newStopForm.activities}
+                      hotelObj={hotels.find((h) => h._id === newStopForm.hotel) || null}
+                      locationDetails={newStopForm.locationDetails}
+                      onChange={(nextItems, nextText) =>
+                        setNewStopForm((prev) => ({
+                          ...prev,
+                          activityItems: nextItems,
+                          activities: nextText
+                        }))
+                      }
+                      onApplyCoordinates={(coords, title) => {
+                        setNewStopForm((prev) => ({ ...prev, coordinates: coords }));
+                        toast.success(`Pinned stop location to "${title}"`);
+                      }}
+                      dropdownZIndex="z-[100078]"
+                      modalZIndex="z-[100085]"
+                    />
+                  </div>
+
+                  {/* Location Map & Coordinates Picker for New Stop */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1.5">
+                        <MapIcon size={14} className="text-amber-500" />
+                        Exact Coordinates on Map
+                      </label>
+                      {newStopForm.coordinates && (
+                        <span className="text-[11px] font-mono font-bold text-amber-950 bg-amber-400 px-2 py-0.5 rounded-lg">
+                          {Number(newStopForm.coordinates.lat).toFixed(4)}, {Number(newStopForm.coordinates.lng).toFixed(4)}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="h-40 w-full rounded-2xl overflow-hidden border border-gray-200 dark:border-slate-700 shadow-inner relative group bg-gray-100 dark:bg-slate-800">
+                      {isGoogleMapsLoaded ? (
+                        <>
+                          <GoogleMap
+                            mapContainerStyle={{ width: '100%', height: '100%', borderRadius: '1rem' }}
+                            center={newStopForm.coordinates || { lat: -18.8792, lng: 47.5079 }}
+                            zoom={newStopForm.coordinates ? 8 : 7}
+                            options={{ disableDefaultUI: true, zoomControl: false, draggable: false }}
+                          >
+                            {newStopForm.coordinates && (
+                              <MarkerF position={newStopForm.coordinates} />
+                            )}
+                          </GoogleMap>
+                          <div 
+                            className="absolute inset-0 z-[10] cursor-pointer bg-black/5 hover:bg-black/15 transition-all flex items-start justify-between p-2.5"
+                            onClick={() => setExpandedMapMode('new')}
+                          >
+                            <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur px-3 py-1.5 rounded-xl text-xs font-black text-gray-700 dark:text-gray-200 shadow-sm transition-transform group-hover:scale-105 flex items-center gap-1.5 border border-gray-100 dark:border-slate-800">
+                              <Maximize2 size={13} className="text-amber-500" /> Click to expand and pinpoint location
+                            </div>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-xs text-gray-400">
+                          Loading Map...
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="pt-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleAddStopSubmit}
+                      disabled={isSaving}
+                      className="w-full py-3 bg-amber-600 hover:bg-amber-700 text-white font-black rounded-xl shadow-lg shadow-amber-600/20 transition-all hover:-translate-y-0.5"
+                    >
+                      {isSaving ? 'Saving...' : (isNewMultiDay ? `Confirm ${newStopDays}-Day Hotel Stay` : 'Confirm Itinerary Stop')}
+                    </button>
+                  </div>
+                </form>
               </div>
-            </form>
-          </div>
-        </div>,
+            </div>
+          );
+        })(),
         document.body
       )}
 
@@ -2620,12 +3491,17 @@ export function TourAgendaModal({
           >
             <div className="flex items-center justify-between mb-4">
               <div>
-                <h3 className="font-black text-base text-gray-900 dark:text-white">
-                  Add Event to Calendar
+                <h3 className="font-black text-base text-gray-900 dark:text-white flex items-center gap-2">
+                  <span>Add Event to Calendar</span>
+                  {slotActionModal.dayCount > 1 && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-600 text-white text-[10px] font-black">
+                      {slotActionModal.dayCount} DAYS
+                    </span>
+                  )}
                 </h3>
-                <p className="text-xs font-semibold text-gray-400">
+                <p className="text-xs font-semibold text-gray-400 mt-0.5">
                   {format(new Date(slotActionModal.start), 'MMM dd, yyyy')}
-                  {slotActionModal.end && formatLocalDate(slotActionModal.start) !== formatLocalDate(slotActionModal.end) && (
+                  {slotActionModal.end && slotActionModal.startKey !== slotActionModal.endKey && (
                     <span> – {format(new Date(slotActionModal.end), 'MMM dd, yyyy')}</span>
                   )}
                 </p>
@@ -2645,7 +3521,7 @@ export function TourAgendaModal({
                 onClick={() => openAssignModal(slotActionModal)}
                 className="w-full p-3.5 bg-gray-50 dark:bg-slate-800/80 hover:bg-brand-primary/10 border border-gray-200 dark:border-slate-700 hover:border-brand-primary rounded-2xl flex items-center gap-3 transition-all text-left group"
               >
-                <div className="w-9 h-9 rounded-xl bg-brand-primary/10 text-brand-primary flex items-center justify-center shrink-0 group-hover:bg-brand-primary group-hover:text-white transition-colors">
+                <div className="w-9 h-9 rounded-xl bg-brand-primary text-white flex items-center justify-center shrink-0">
                   <Car size={18} />
                 </div>
                 <div>
@@ -2653,25 +3529,29 @@ export function TourAgendaModal({
                     Assign Driver
                   </div>
                   <div className="text-[11px] text-gray-400 font-medium">
-                    Schedule a driver shift for these dates
+                    Schedule a driver shift for {slotActionModal.dayCount > 1 ? `these ${slotActionModal.dayCount} days` : 'this date'}
                   </div>
                 </div>
               </button>
 
               <button
                 type="button"
-                onClick={() => openAddStopModal(slotActionModal.start)}
+                onClick={() => openAddStopModal(slotActionModal)}
                 className="w-full p-3.5 bg-gray-50 dark:bg-slate-800/80 hover:bg-amber-500/10 border border-gray-200 dark:border-slate-700 hover:border-amber-500 rounded-2xl flex items-center gap-3 transition-all text-left group"
               >
-                <div className="w-9 h-9 rounded-xl bg-amber-500/10 text-amber-600 flex items-center justify-center shrink-0 group-hover:bg-amber-500 group-hover:text-white transition-colors">
-                  <MapPin size={18} />
+                <div className="w-9 h-9 rounded-xl bg-amber-600 text-white flex items-center justify-center shrink-0">
+                  <Bed size={18} />
                 </div>
                 <div>
                   <div className="font-black text-xs text-gray-900 dark:text-white group-hover:text-amber-600 transition-colors">
-                    Add Daily Stop
+                    {slotActionModal.dayCount > 1
+                      ? `Add ${slotActionModal.dayCount}-Day Hotel Stay`
+                      : 'Add Stop / Hotel Stay'}
                   </div>
                   <div className="text-[11px] text-gray-400 font-medium">
-                    Create an itinerary stop & destination
+                    {slotActionModal.dayCount > 1
+                      ? `Stay at the same hotel across all ${slotActionModal.dayCount} selected days`
+                      : 'Create a 1-day stop or multi-day hotel stay'}
                   </div>
                 </div>
               </button>

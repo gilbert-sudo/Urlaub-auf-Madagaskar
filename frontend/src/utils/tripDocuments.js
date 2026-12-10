@@ -6,6 +6,10 @@ import {
   getUniqueTripDrivers,
   formatDriverNameWithType,
 } from './driverHelpers';
+import {
+  groupItineraryStays,
+  parseDayKeyLocal
+} from './itineraryStayHelpers';
 
 /**
  * Builds document data objects for ClientItineraryDoc, DriverItineraryDoc,
@@ -121,25 +125,61 @@ export function buildTripDocumentsData(trip, tripEvents = [], drivers = [], opti
     }),
   };
 
-  const formattedReservationsDoc = {
-    title: `Reservation pour ${trip.client?.name || 'Client'}`,
-    requests:
-      trip.itinerary
-        ?.filter((i) => i.hotel)
-        .map((item, index) => ({
-          id: index + 1,
-          hotel: item.hotel.name,
-          greetings: 'Bonjour,',
-          instruction:
-            'Pouvez-vous confirmer par retour de mail + envoyer la facture au tarif agence la réservation suivante:',
-          reservations: [
-            `${trip.client?.name || 'Client'} - ${(trip.client?.paxAdults || 0) + (trip.client?.paxChildren || 0)} Pax - ${
-              item.date ? new Date(item.date).toLocaleDateString() : 'TBD'
-            } - 1 chambre standard`,
-          ],
-          tags: [trip.guestType || 'Bed & Breakfast', 'Bed & Breakfast'],
-        })) || [],
+  // Group consecutive nights at the same hotel for clean Reservations & Hotel Voucher documents
+  const hotelStays = groupItineraryStays(trip.itinerary || [], [], {
+    tripStartDate: trip.startDate,
+    allowFallbackDate: true,
+  }).filter((stay) => Boolean(stay.hotelName));
+
+  const paxCount = (trip.client?.paxAdults || 0) + (trip.client?.paxChildren || 0);
+  const clientLabel = trip.client?.name || 'Client';
+
+  const formatDocDayKey = (dayKey) => {
+    const dt = parseDayKeyLocal(dayKey);
+    return dt ? dt.toLocaleDateString() : 'TBD';
   };
+
+  // Merge non-consecutive stays at the same hotel (e.g. Day 1 & Day 9 at Relais des Plateaux) into one request card
+  const reservationByHotelMap = new Map();
+  hotelStays.forEach((stay) => {
+    const hotelKey = stay.hotelId || stay.hotelName.toLowerCase();
+    const dateRangeLine = stay.hasDate
+      ? (stay.isMultiDay
+          ? `${formatDocDayKey(stay.startKey)} au ${formatDocDayKey(stay.checkoutKey)} (${stay.dayCount} nuits)`
+          : `${formatDocDayKey(stay.startKey)} (1 nuit)`)
+      : 'TBD';
+    const reservationLine = `${clientLabel} - ${paxCount} Pax - ${dateRangeLine} - 1 chambre standard`;
+
+    if (!reservationByHotelMap.has(hotelKey)) {
+      reservationByHotelMap.set(hotelKey, {
+        id: reservationByHotelMap.size + 1,
+        hotel: stay.hotelName,
+        greetings: 'Bonjour,',
+        instruction:
+          'Pouvez-vous confirmer par retour de mail + envoyer la facture au tarif agence la réservation suivante:',
+        reservations: [reservationLine],
+        tags: [trip.guestType || 'Bed & Breakfast', 'Bed & Breakfast'],
+      });
+    } else {
+      reservationByHotelMap.get(hotelKey).reservations.push(reservationLine);
+    }
+  });
+
+  const formattedReservationsDoc = {
+    title: `Reservation pour ${clientLabel}`,
+    requests: Array.from(reservationByHotelMap.values()),
+  };
+
+  const primaryHotelStay = hotelStays[0] || null;
+  const voucherArrival = primaryHotelStay?.hasDate
+    ? formatDocDayKey(primaryHotelStay.startKey)
+    : (trip.startDate ? new Date(trip.startDate).toLocaleDateString() : 'TBD');
+  const voucherDeparture = primaryHotelStay?.hasDate
+    ? formatDocDayKey(primaryHotelStay.checkoutKey)
+    : (trip.endDate ? new Date(trip.endDate).toLocaleDateString() : 'TBD');
+  const voucherNights = primaryHotelStay
+    ? primaryHotelStay.dayCount
+    : (trip.duration || 1);
 
   const formattedVoucherDoc = {
     agency: {
@@ -148,19 +188,19 @@ export function buildTripDocumentsData(trip, tripEvents = [], drivers = [], opti
       phone: '+261 33 12 048 92',
       email: 'kontakt@urlaub-auf-madagaskar.com',
     },
-    hotel: trip.itinerary?.find((i) => i.hotel)?.hotel?.name || 'Hotel',
+    hotel: primaryHotelStay?.hotelName || trip.itinerary?.find((i) => i.hotel)?.hotel?.name || 'Hotel',
     paymentMode: 'Au comptant : oui',
     responsable: 'Klaus Konnerth',
     travelers: {
-      names: trip.client?.name || 'Client',
-      pax: (trip.client?.paxAdults || 0) + (trip.client?.paxChildren || 0),
+      names: clientLabel,
+      pax: paxCount,
       adults: trip.client?.paxAdults || 0,
       children: trip.client?.paxChildren || 0,
     },
     dates: {
-      arrival: trip.startDate ? new Date(trip.startDate).toLocaleDateString() : 'TBD',
-      departure: trip.endDate ? new Date(trip.endDate).toLocaleDateString() : 'TBD',
-      nights: trip.duration || 1,
+      arrival: voucherArrival,
+      departure: voucherDeparture,
+      nights: voucherNights,
       dayUse: '',
     },
     rooms: {

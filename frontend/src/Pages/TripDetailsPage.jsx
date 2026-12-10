@@ -196,7 +196,12 @@ export function TripDetailsPage() {
       .map(day => ({
         lat: Number(day.coordinates.lat),
         lng: Number(day.coordinates.lng)
-      }));
+      }))
+      .filter((pt, idx, arr) => {
+        if (idx === 0) return true;
+        const prev = arr[idx - 1];
+        return Math.abs(pt.lat - prev.lat) > 0.0001 || Math.abs(pt.lng - prev.lng) > 0.0001;
+      });
 
     if (validPoints.length < 2) return;
 

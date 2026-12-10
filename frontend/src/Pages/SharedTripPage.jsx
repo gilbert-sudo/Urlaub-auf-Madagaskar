@@ -57,7 +57,14 @@ export function SharedTripPage() {
     setDirectionsResponses([]);
     setFailedSegments([]);
     
-    const validPoints = trip.itinerary.filter(day => day.coordinates).map(day => day.coordinates);
+    const validPoints = trip.itinerary
+      .filter(day => day?.coordinates && !isNaN(Number(day.coordinates.lat)) && !isNaN(Number(day.coordinates.lng)))
+      .map(day => ({ lat: Number(day.coordinates.lat), lng: Number(day.coordinates.lng) }))
+      .filter((pt, idx, arr) => {
+        if (idx === 0) return true;
+        const prev = arr[idx - 1];
+        return Math.abs(pt.lat - prev.lat) > 0.0001 || Math.abs(pt.lng - prev.lng) > 0.0001;
+      });
     if (validPoints.length < 2) return;
 
     const directionsService = new window.google.maps.DirectionsService();

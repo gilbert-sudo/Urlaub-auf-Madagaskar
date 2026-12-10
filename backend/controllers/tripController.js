@@ -96,6 +96,12 @@ const sanitizeItinerary = (itinerary) => {
     if (!copy.date) delete copy.date;
     if (!copy.hotel) delete copy.hotel;
     if (!copy.driver) delete copy.driver;
+    if (typeof copy.stayGroupId === 'string') {
+      copy.stayGroupId = copy.stayGroupId.trim();
+      if (!copy.stayGroupId) delete copy.stayGroupId;
+    } else {
+      delete copy.stayGroupId;
+    }
 
     if (Array.isArray(copy.activityItems)) {
       const cleanedItems = sanitizeActivityItems(copy.activityItems) || [];
