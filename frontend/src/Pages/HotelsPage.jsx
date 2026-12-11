@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { fetchHotels, deleteHotel } from '../store/slices/hotelsSlice';
 import { Card } from '../Components/Card';
@@ -70,6 +70,8 @@ export function HotelsPage() {
   const [selectedHotelId, setSelectedHotelId] = useState('');
   const [textFilter, setTextFilter] = useState('');
   const [selectedRegion, setSelectedRegion] = useState('All');
+  const [showAllRegions, setShowAllRegions] = useState(false);
+  const keywordInputRef = useRef(null);
 
   // Destructive delete confirmation modal state
   const [hotelToDelete, setHotelToDelete] = useState(null);
@@ -120,6 +122,70 @@ export function HotelsPage() {
     });
     return ['All', ...Array.from(set).sort()];
   }, [hotels]);
+
+  // Keep selectedRegion and selectedHotelId valid when hotels list changes
+  useEffect(() => {
+    if (selectedRegion !== 'All' && !availableRegions.includes(selectedRegion)) {
+      setSelectedRegion('All');
+    }
+  }, [availableRegions, selectedRegion]);
+
+  useEffect(() => {
+    if (selectedHotelId && hotels.length > 0 && !hotels.some(h => h._id === selectedHotelId)) {
+      setSelectedHotelId('');
+    }
+  }, [hotels, selectedHotelId]);
+
+  const handleSyncedSearchChange = (nextValue) => {
+    setTextFilter(nextValue);
+    if (nextValue.trim() && selectedHotelId) {
+      setSelectedHotelId('');
+    }
+  };
+
+  const handleClearTextFilter = () => {
+    setTextFilter('');
+    if (keywordInputRef.current) {
+      keywordInputRef.current.focus();
+    }
+  };
+
+  const handleSelectRegion = (region) => {
+    setSelectedRegion(region);
+    if (selectedHotelId && region !== 'All') {
+      setSelectedHotelId('');
+    }
+  };
+
+  const handleHotelSelectChange = (hotelId, hotelObj, meta) => {
+    setSelectedHotelId(hotelId || '');
+    if (hotelObj) {
+      setActiveTab('directory');
+      setSelectedRegion('All');
+      setTextFilter('');
+      if (!meta || meta.source === 'directory') {
+        toast.success(`Focused on "${hotelObj.name}"`);
+      }
+    }
+  };
+
+  const handleHotelCreated = (newHotel) => {
+    setActiveTab('directory');
+    setSelectedRegion('All');
+    setTextFilter('');
+    if (newHotel?._id) {
+      setSelectedHotelId(newHotel._id);
+    }
+  };
+
+  const visibleRegions = useMemo(() => {
+    if (showAllRegions || availableRegions.length <= 10) return availableRegions;
+    const sliced = availableRegions.slice(0, 10);
+    if (selectedRegion !== 'All' && !sliced.includes(selectedRegion) && availableRegions.includes(selectedRegion)) {
+      return [...sliced, selectedRegion];
+    }
+    return sliced;
+  }, [availableRegions, showAllRegions, selectedRegion]);
 
   // Filtering hotels based on HotelSelect selection, text input, and region chip
   const filteredHotels = useMemo(() => {
@@ -238,20 +304,18 @@ export function HotelsPage() {
 
                 <HotelSelect
                   value={selectedHotelId}
-                  onChange={(hotelId, hotelObj) => {
-                    setSelectedHotelId(hotelId);
-                    if (hotelObj) {
-                      toast.success(`Focused on "${hotelObj.name}"`);
-                    }
-                  }}
+                  searchValue={textFilter}
+                  onSearchChange={handleSyncedSearchChange}
+                  onChange={handleHotelSelectChange}
+                  onHotelCreated={handleHotelCreated}
                   label=""
                   placeholder="Search hotel name or press Enter to add..."
-                  triggerClassName="w-full px-5 py-2.5 rounded-full border-2 border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/60 hover:bg-white dark:hover:bg-slate-800 hover:border-brand-primary/40 focus:border-brand-primary/60 focus:bg-white dark:focus:bg-slate-800 focus:ring-4 focus:ring-brand-primary/10 outline-none transition-all font-bold text-xs sm:text-sm cursor-pointer flex items-center justify-between text-left group shadow-xs"
+                  triggerClassName="w-full px-5 py-2.5 rounded-full border-2 border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/60 hover:bg-white dark:hover:bg-slate-800 hover:border-brand-primary/40 focus:border-brand-primary/60 focus:bg-white dark:focus:bg-slate-800 focus:ring-4 focus:ring-brand-primary/10 outline-none transition-all font-bold text-xs sm:text-sm cursor-pointer flex items-center justify-between text-left group shadow-xs gap-2"
                 />
               </div>
 
               {/* QUICK KEYWORD TEXT FILTER */}
-              <div className="w-full lg:w-64 shrink-0">
+              <div className="w-full lg:w-72 shrink-0">
                 <div className="flex items-center gap-1.5 mb-1 ml-2 text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   <Filter size={12} className="text-amber-500" />
                   <span>Keyword Quick Filter</span>
@@ -259,18 +323,23 @@ export function HotelsPage() {
                 <div className="relative">
                   <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
                   <input
+                    ref={keywordInputRef}
                     type="text"
                     value={textFilter}
-                    onChange={(e) => setTextFilter(e.target.value)}
+                    onChange={(e) => handleSyncedSearchChange(e.target.value)}
                     placeholder="Filter cards in list..."
-                    className="w-full pl-9 pr-8 py-2.5 rounded-full border-2 border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/60 hover:bg-white dark:hover:bg-slate-800 focus:bg-white dark:focus:bg-slate-800 focus:border-brand-primary/60 focus:ring-4 focus:ring-brand-primary/10 text-xs sm:text-sm font-bold text-slate-800 dark:text-white outline-none transition-all placeholder:text-slate-400"
+                    className={`w-full pl-9 ${textFilter ? 'pr-20' : 'pr-4'} py-2.5 rounded-full border-2 border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/60 hover:bg-white dark:hover:bg-slate-800 focus:bg-white dark:focus:bg-slate-800 focus:border-brand-primary/60 focus:ring-4 focus:ring-brand-primary/10 text-xs sm:text-sm font-bold text-slate-800 dark:text-white outline-none transition-all placeholder:text-slate-400`}
                   />
                   {textFilter && (
                     <button 
-                      onClick={() => setTextFilter('')} 
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                      type="button"
+                      onClick={handleClearTextFilter} 
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-red-600 hover:bg-red-700 text-white text-[10px] font-black shadow-xs transition-all active:scale-95"
+                      title="Erase search input"
+                      aria-label="Clear keyword filter"
                     >
-                      <X size={13} />
+                      <X size={11} strokeWidth={3} />
+                      <span>Clear</span>
                     </button>
                   )}
                 </div>
@@ -283,11 +352,11 @@ export function HotelsPage() {
                 <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mr-1">
                   Region:
                 </span>
-                {availableRegions.slice(0, 10).map(region => (
+                {visibleRegions.map(region => (
                   <button
                     key={region}
                     type="button"
-                    onClick={() => setSelectedRegion(region)}
+                    onClick={() => handleSelectRegion(region)}
                     className={`text-xs font-bold px-3 py-0.5 rounded-full transition-all ${
                       selectedRegion === region
                         ? 'bg-brand-primary text-white shadow-xs'
@@ -297,21 +366,33 @@ export function HotelsPage() {
                     {region}
                   </button>
                 ))}
+                {availableRegions.length > 10 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllRegions(prev => !prev)}
+                    className="text-xs font-extrabold px-3 py-0.5 rounded-full bg-slate-900 dark:bg-slate-700 text-white hover:bg-brand-primary transition-all"
+                  >
+                    {showAllRegions ? 'Show less' : `+${availableRegions.length - 10} more`}
+                  </button>
+                )}
               </div>
 
               {/* Reset Active Filter Button if Hotel is Selected */}
               {selectedHotelId && activeFocusedHotel && (
                 <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-slate-500">Filtered:</span>
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-brand-primary/10 border border-brand-primary/20 text-brand-primary rounded-full text-xs font-black">
+                  <span className="text-xs font-bold text-slate-500">Focused:</span>
+                  <div className="inline-flex items-center gap-1.5 pl-3 pr-1 py-0.5 bg-brand-primary text-white rounded-full text-xs font-black shadow-xs">
                     <Bed size={12} />
                     <span>{activeFocusedHotel.name}</span>
                     <button
                       type="button"
                       onClick={() => setSelectedHotelId('')}
-                      className="ml-1 hover:text-red-600"
+                      className="ml-1 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-white hover:bg-slate-100 text-brand-primary text-[10px] font-black transition-colors"
+                      title="Show all hotels"
+                      aria-label="Clear focused hotel"
                     >
-                      <X size={13} />
+                      <X size={11} strokeWidth={3} />
+                      <span>Clear</span>
                     </button>
                   </div>
                 </div>
@@ -320,7 +401,7 @@ export function HotelsPage() {
           </div>
 
           {/* HOTEL CARDS GRID: RESPONSIVE ATELIER LAYOUT */}
-          {loading ? (
+          {loading && hotels.length === 0 ? (
             <div className="flex justify-center items-center py-20">
               <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-brand-primary" />
             </div>

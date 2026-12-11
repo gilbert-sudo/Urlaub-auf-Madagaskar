@@ -8,9 +8,13 @@ export const fetchHotels = createAsyncThunk('hotels/fetchHotels', async () => {
   return response.data;
 });
 
-export const createHotel = createAsyncThunk('hotels/createHotel', async (hotelData) => {
-  const response = await axios.post(`${API_URL}/api/hotels`, hotelData);
-  return response.data;
+export const createHotel = createAsyncThunk('hotels/createHotel', async (hotelData, { rejectWithValue }) => {
+  try {
+    const response = await axios.post(`${API_URL}/api/hotels`, hotelData);
+    return response.data;
+  } catch (err) {
+    return rejectWithValue(err.response?.data?.message || err.message || 'Failed to create hotel');
+  }
 });
 
 export const updateHotel = createAsyncThunk('hotels/updateHotel', async ({ id, data }) => {
@@ -64,33 +68,51 @@ const hotelsSlice = createSlice({
   reducers: {},
   extraReducers: (builder) => {
     builder
-      .addCase(fetchHotels.pending, (state) => {
-        state.loading = true;
-        state.status = 'loading';
+      .addCase(fetchHotels.pending, (state, action) => {
+        if (!action.meta?.arg?.silent) {
+          state.loading = true;
+          state.status = 'loading';
+        }
       })
       .addCase(fetchHotels.fulfilled, (state, action) => {
         state.loading = false;
-        state.items = action.payload;
+        state.error = null;
+        state.items = Array.isArray(action.payload) ? action.payload : [];
         state.status = 'succeeded';
       })
       .addCase(fetchHotels.rejected, (state, action) => {
         state.loading = false;
-        state.error = action.error.message;
-        state.status = 'failed';
+        state.error = action.payload || action.error.message;
+        if (!action.meta?.arg?.silent) {
+          state.status = 'failed';
+        }
+      })
+      .addCase(createHotel.pending, (state) => {
+        state.error = null;
       })
       .addCase(createHotel.fulfilled, (state, action) => {
+        const created = action.payload;
+        if (!created?._id) return;
+        state.error = null;
+        state.status = 'succeeded';
         const index = state.items.findIndex(
-          h => h._id === action.payload._id || (action.payload.placeId && h.placeId === action.payload.placeId)
+          h => h._id === created._id || (created.placeId && h.placeId === created.placeId)
         );
         if (index !== -1) {
           state.items[index] = {
             ...state.items[index],
-            ...action.payload,
-            usageCount: action.payload.usageCount !== undefined ? action.payload.usageCount : state.items[index].usageCount
+            ...created,
+            usageCount: created.usageCount !== undefined ? created.usageCount : (state.items[index].usageCount ?? 0)
           };
         } else {
-          state.items.unshift(action.payload);
+          state.items.unshift({
+            ...created,
+            usageCount: created.usageCount ?? 0
+          });
         }
+      })
+      .addCase(createHotel.rejected, (state, action) => {
+        state.error = action.payload || action.error.message;
       })
       .addCase(updateHotel.fulfilled, (state, action) => {
         mergeUpdatedHotel(state, action.payload);

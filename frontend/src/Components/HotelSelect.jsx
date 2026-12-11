@@ -3,17 +3,33 @@ import { createPortal } from 'react-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { Search, Plus, Bed, Check, X, Building, MapPin, Star, Sparkles, Globe, Loader2, Navigation, ExternalLink, Compass, Maximize2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { createHotel } from '../store/slices/hotelsSlice';
+import { createHotel, fetchHotels } from '../store/slices/hotelsSlice';
 import { searchGoogleHotels, getGooglePlaceDetails, formatStopLocation } from '../services/googlePlaces';
 import { GoogleMap, MarkerF, Autocomplete, useJsApiLoader } from '@react-google-maps/api';
 import { toast } from 'sonner';
 
 const GOOGLE_MAPS_LIBRARIES = ['places'];
 
+const INITIAL_CUSTOM_HOTEL_DATA = {
+  name: '',
+  city: '',
+  location: '',
+  address: '',
+  lat: '',
+  lng: '',
+  email: '',
+  phone: '',
+  standardRate: '',
+  notes: ''
+};
+
 export function HotelSelect({ 
   value, 
   onChange, 
   onSelectHotel,
+  onHotelCreated,
+  searchValue,
+  onSearchChange,
   required, 
   label = 'Hotel', 
   placeholder = 'Search or select hotel in Madagascar...',
@@ -31,29 +47,31 @@ export function HotelSelect({
     libraries: GOOGLE_MAPS_LIBRARIES
   });
 
+  const isControlledSearch = typeof searchValue === 'string' && typeof onSearchChange === 'function';
+
   const [isOpen, setIsOpen] = useState(false);
-  const [searchTerm, setSearchTerm] = useState('');
+  const [internalSearchTerm, setInternalSearchTerm] = useState('');
   const [googleResults, setGoogleResults] = useState([]);
   const [isSearchingGoogle, setIsSearchingGoogle] = useState(false);
   const [isResolvingPlace, setIsResolvingPlace] = useState(null); // placeId currently resolving
+  const [isSavingCustom, setIsSavingCustom] = useState(false);
   const [isAddingCustom, setIsAddingCustom] = useState(false);
   const [activeTab, setActiveTab] = useState('all'); // 'all' | 'google' | 'directory'
 
+  const searchTerm = isControlledSearch ? searchValue : internalSearchTerm;
+  const updateSearchTerm = (nextValue) => {
+    if (isControlledSearch) {
+      onSearchChange(nextValue);
+    } else {
+      setInternalSearchTerm(nextValue);
+    }
+  };
+
   // Custom Hotel form state with interactive map
-  const [customHotelData, setCustomHotelData] = useState({
-    name: '',
-    city: '',
-    location: '',
-    address: '',
-    lat: '',
-    lng: '',
-    email: '',
-    phone: '',
-    standardRate: '',
-    notes: ''
-  });
+  const [customHotelData, setCustomHotelData] = useState(INITIAL_CUSTOM_HOTEL_DATA);
   const [isExpandedMapOpen, setIsExpandedMapOpen] = useState(false);
   const searchBoxRef = useRef(null);
+  const searchRequestIdRef = useRef(0);
 
   // Lock body scroll when expanded map is open
   useEffect(() => {
@@ -100,29 +118,71 @@ export function HotelSelect({
   const searchInputRef = useRef(null);
   const debounceTimerRef = useRef(null);
 
+  const resetModalUiState = ({ clearSearch = false } = {}) => {
+    searchRequestIdRef.current += 1;
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    setGoogleResults([]);
+    setIsSearchingGoogle(false);
+    setIsResolvingPlace(null);
+    setIsAddingCustom(false);
+    setIsExpandedMapOpen(false);
+    setActiveTab('all');
+    setCustomHotelData(INITIAL_CUSTOM_HOTEL_DATA);
+    if (clearSearch) {
+      updateSearchTerm('');
+    }
+  };
+
+  const closeModal = ({ clearSearch = !isControlledSearch } = {}) => {
+    setIsOpen(false);
+    resetModalUiState({ clearSearch });
+  };
+
+  const handleClearSearchInput = () => {
+    searchRequestIdRef.current += 1;
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    setGoogleResults([]);
+    setIsSearchingGoogle(false);
+    updateSearchTerm('');
+    if (searchInputRef.current) {
+      searchInputRef.current.focus();
+    }
+  };
+
   // Close with Escape key
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape' && isOpen) {
-        if (isAddingCustom) {
+        if (isExpandedMapOpen) {
+          setIsExpandedMapOpen(false);
+        } else if (isAddingCustom) {
           setIsAddingCustom(false);
         } else {
-          setIsOpen(false);
-          setSearchTerm('');
+          closeModal();
         }
       }
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, isAddingCustom]);
+  }, [isOpen, isAddingCustom, isExpandedMapOpen, isControlledSearch]);
 
   // Lock body scroll when modal open
   useEffect(() => {
     if (isOpen) {
       document.body.style.overflow = 'hidden';
-      // Focus search input after mount
+      // Focus search input after mount and place cursor at end of synced value
       setTimeout(() => {
-        if (searchInputRef.current) searchInputRef.current.focus();
+        if (searchInputRef.current) {
+          searchInputRef.current.focus();
+          const len = searchInputRef.current.value.length;
+          searchInputRef.current.setSelectionRange(len, len);
+        }
       }, 150);
     } else {
       document.body.style.overflow = '';
@@ -137,6 +197,7 @@ export function HotelSelect({
     if (!isOpen || isAddingCustom) return;
 
     if (!searchTerm.trim()) {
+      searchRequestIdRef.current += 1;
       setGoogleResults([]);
       setIsSearchingGoogle(false);
       return;
@@ -157,16 +218,26 @@ export function HotelSelect({
 
   // Direct search execution (also triggered on Enter)
   const executeGoogleSearch = async (term) => {
-    if (!term || !term.trim()) return;
+    if (!term || !term.trim()) {
+      searchRequestIdRef.current += 1;
+      setGoogleResults([]);
+      setIsSearchingGoogle(false);
+      return;
+    }
+    const requestId = ++searchRequestIdRef.current;
     setIsSearchingGoogle(true);
     try {
       const results = await searchGoogleHotels(term);
+      if (searchRequestIdRef.current !== requestId) return;
       setGoogleResults(results);
     } catch (err) {
+      if (searchRequestIdRef.current !== requestId) return;
       console.warn('Google search failed:', err);
       setGoogleResults([]);
     } finally {
-      setIsSearchingGoogle(false);
+      if (searchRequestIdRef.current === requestId) {
+        setIsSearchingGoogle(false);
+      }
     }
   };
 
@@ -196,10 +267,9 @@ export function HotelSelect({
 
   // User selects an existing hotel from the directory
   const handleSelectDirectoryHotel = (hotel) => {
-    if (onChange) onChange(hotel._id, hotel);
+    if (onChange) onChange(hotel._id, hotel, { source: 'directory', isNew: false });
     if (onSelectHotel) onSelectHotel(hotel);
-    setIsOpen(false);
-    setSearchTerm('');
+    closeModal({ clearSearch: true });
   };
 
   // User selects a suggestion from Google Places
@@ -223,16 +293,20 @@ export function HotelSelect({
         website: details.website
       })).unwrap();
 
-      toast.success(`Selected "${savedHotel.name}" from Google Places`);
+      // Silently refresh Redux hotels directory so counts, usage stats & sorting stay fully synced
+      dispatch(fetchHotels({ silent: true }));
+
+      toast.success(`Saved & selected "${savedHotel.name}" from Google Places`);
 
       // 3. Notify parent with hotel ID and complete hotel document
-      if (onChange) onChange(savedHotel._id, savedHotel);
+      if (onHotelCreated) onHotelCreated(savedHotel);
+      if (onChange) onChange(savedHotel._id, savedHotel, { source: 'google', isNew: true });
       if (onSelectHotel) onSelectHotel(savedHotel);
 
-      setIsOpen(false);
-      setSearchTerm('');
+      closeModal({ clearSearch: true });
     } catch (err) {
-      toast.error('Failed to resolve hotel details: ' + (err.message || 'Unknown error'));
+      const errMsg = typeof err === 'string' ? err : (err?.message || 'Unknown error');
+      toast.error('Failed to resolve hotel details: ' + errMsg);
     } finally {
       setIsResolvingPlace(null);
     }
@@ -241,6 +315,7 @@ export function HotelSelect({
   // User creates a manual/custom hotel
   const handleSaveCustomHotel = async (e) => {
     e.preventDefault();
+    if (isSavingCustom) return;
     if (!customHotelData.name.trim()) {
       toast.error('Hotel name is required');
       return;
@@ -250,6 +325,7 @@ export function HotelSelect({
     const lngNum = parseFloat(customHotelData.lng);
     const hasValidCoords = !isNaN(latNum) && !isNaN(lngNum);
 
+    setIsSavingCustom(true);
     try {
       const newHotel = await dispatch(createHotel({
         name: customHotelData.name.trim(),
@@ -264,33 +340,26 @@ export function HotelSelect({
         isCustom: true
       })).unwrap();
 
+      // Silently refresh Redux hotels directory so counts, usage stats & sorting stay fully synced
+      dispatch(fetchHotels({ silent: true }));
+
       toast.success(`Created custom hotel "${newHotel.name}"`);
 
-      if (onChange) onChange(newHotel._id, newHotel);
+      if (onHotelCreated) onHotelCreated(newHotel);
+      if (onChange) onChange(newHotel._id, newHotel, { source: 'custom', isNew: true });
       if (onSelectHotel) onSelectHotel(newHotel);
 
-      setIsAddingCustom(false);
-      setIsOpen(false);
-      setSearchTerm('');
-      setCustomHotelData({
-        name: '',
-        city: '',
-        location: '',
-        address: '',
-        lat: '',
-        lng: '',
-        email: '',
-        phone: '',
-        standardRate: '',
-        notes: ''
-      });
+      closeModal({ clearSearch: true });
     } catch (err) {
-      toast.error('Failed to create hotel: ' + (err.message || 'Unknown error'));
+      const errMsg = typeof err === 'string' ? err : (err?.message || 'Unknown error');
+      toast.error('Failed to create hotel: ' + errMsg);
+    } finally {
+      setIsSavingCustom(false);
     }
   };
 
   const clearSelection = () => {
-    if (onChange) onChange('', null);
+    if (onChange) onChange('', null, { source: 'clear', isNew: false });
     if (onSelectHotel) onSelectHotel(null);
   };
 
@@ -319,11 +388,17 @@ export function HotelSelect({
       {/* Trigger Button */}
       <div 
         onClick={() => setIsOpen(true)}
-        className={triggerClassName || "w-full px-5 py-3 rounded-full border-2 border-gray-100 dark:border-slate-800 bg-gray-50/50 dark:bg-slate-900/50 hover:bg-gray-50 dark:hover:bg-slate-800 hover:border-gray-200 dark:hover:border-slate-700 focus:bg-white focus:border-brand-primary/40 focus:ring-4 focus:ring-brand-primary/10 outline-none transition-all font-semibold text-sm cursor-pointer flex items-center justify-between text-left group"}
+        className={triggerClassName || "w-full px-5 py-3 rounded-full border-2 border-gray-100 dark:border-slate-800 bg-gray-50/50 dark:bg-slate-900/50 hover:bg-gray-50 dark:hover:bg-slate-800 hover:border-gray-200 dark:hover:border-slate-700 focus:bg-white focus:border-brand-primary/40 focus:ring-4 focus:ring-brand-primary/10 outline-none transition-all font-semibold text-sm cursor-pointer flex items-center justify-between text-left group gap-2"}
       >
-        <div className="flex items-center gap-2.5 truncate mr-2">
-          <Bed size={16} className={`shrink-0 ${selectedHotel ? 'text-brand-primary' : 'text-gray-400 group-hover:text-brand-primary'}`} />
-          <span className={`truncate ${selectedHotel ? 'text-gray-900 dark:text-white font-bold' : 'text-gray-400 font-medium'}`}>
+        <div className="flex items-center gap-2.5 truncate min-w-0">
+          {selectedHotel ? (
+            <Bed size={16} className="shrink-0 text-brand-primary" />
+          ) : isControlledSearch && searchTerm.trim() ? (
+            <Search size={16} className="shrink-0 text-brand-primary" />
+          ) : (
+            <Bed size={16} className="shrink-0 text-gray-400 group-hover:text-brand-primary" />
+          )}
+          <span className={`truncate ${selectedHotel || (isControlledSearch && searchTerm.trim()) ? 'text-gray-900 dark:text-white font-bold' : 'text-gray-400 font-medium'}`}>
             {selectedHotel ? (
               <span>
                 {selectedHotel.name}
@@ -333,27 +408,56 @@ export function HotelSelect({
                   </span>
                 )}
               </span>
+            ) : isControlledSearch && searchTerm.trim() ? (
+              <span>{searchTerm}</span>
             ) : (
               placeholder
             )}
           </span>
         </div>
 
-        {selectedHotel ? (
-          <button 
-            type="button" 
-            onClick={(e) => { e.stopPropagation(); clearSelection(); }}
-            className="p-1 hover:bg-red-50 text-gray-400 hover:text-red-500 rounded-full transition-colors ml-1 shrink-0"
-            title="Clear selection"
-          >
-            <X size={14} />
-          </button>
-        ) : (
-          <div className="flex items-center gap-1 text-[11px] font-extrabold text-brand-primary bg-brand-primary/10 px-2.5 py-1 rounded-full shrink-0 group-hover:bg-brand-primary group-hover:text-white transition-all">
-            <Search size={12} />
-            <span>Search</span>
-          </div>
-        )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {selectedHotel ? (
+            <button 
+              type="button" 
+              onClick={(e) => {
+                e.stopPropagation();
+                clearSelection();
+                if (isControlledSearch && searchTerm) {
+                  updateSearchTerm('');
+                }
+              }}
+              className={`inline-flex items-center gap-1 rounded-full bg-red-600 hover:bg-red-700 text-white font-black text-[11px] shadow-xs transition-all active:scale-95 shrink-0 ${compact ? 'p-1.5' : 'px-2.5 py-1'}`}
+              title="Erase selected hotel"
+              aria-label="Clear selected hotel"
+            >
+              <X size={12} strokeWidth={3} />
+              {!compact && <span>Clear</span>}
+            </button>
+          ) : (
+            <>
+              {isControlledSearch && searchTerm.trim() && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleClearSearchInput();
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-full bg-red-600 hover:bg-red-700 text-white font-black text-[11px] shadow-xs transition-all active:scale-95 shrink-0 ${compact ? 'p-1.5' : 'px-2.5 py-1'}`}
+                  title="Erase search text"
+                  aria-label="Clear search text"
+                >
+                  <X size={12} strokeWidth={3} />
+                  {!compact && <span>Clear</span>}
+                </button>
+              )}
+              <div className="flex items-center gap-1 text-[11px] font-extrabold bg-brand-primary text-white px-2.5 py-1 rounded-full shrink-0 group-hover:bg-brand-secondary transition-all shadow-xs">
+                <Search size={12} />
+                <span>Search</span>
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Modal Portal */}
@@ -368,8 +472,7 @@ export function HotelSelect({
                 exit={{ opacity: 0 }}
                 onClick={() => {
                   if (!isAddingCustom) {
-                    setIsOpen(false);
-                    setSearchTerm('');
+                    closeModal();
                   }
                 }}
                 className="absolute inset-0 bg-slate-900/60 backdrop-blur-md"
@@ -407,11 +510,9 @@ export function HotelSelect({
 
                         <button 
                           type="button"
-                          onClick={() => {
-                            setIsOpen(false);
-                            setSearchTerm('');
-                          }}
+                          onClick={() => closeModal()}
                           className="w-10 h-10 flex items-center justify-center rounded-full hover:bg-gray-100 dark:hover:bg-slate-800 text-gray-400 hover:text-gray-700 dark:hover:text-white transition-colors"
+                          aria-label="Close hotel search modal"
                         >
                           <X size={20} />
                         </button>
@@ -425,21 +526,34 @@ export function HotelSelect({
                           type="text"
                           placeholder="Search hotels in Madagascar (e.g. Relais des Plateaux, Vakona, Setam Lodge)..."
                           value={searchTerm}
-                          onChange={(e) => setSearchTerm(e.target.value)}
+                          onChange={(e) => updateSearchTerm(e.target.value)}
                           onKeyDown={handleKeyDownSearch}
-                          className="w-full pl-11 pr-28 py-3.5 bg-gray-50 dark:bg-slate-800/80 border-2 border-gray-100 dark:border-slate-700 rounded-2xl text-sm font-bold text-gray-800 dark:text-white outline-none focus:border-brand-primary/50 focus:bg-white dark:focus:bg-slate-800 focus:ring-4 focus:ring-brand-primary/10 transition-all placeholder:text-gray-400"
+                          className={`w-full pl-11 ${searchTerm ? 'pr-44 sm:pr-48' : 'pr-28'} py-3.5 bg-gray-50 dark:bg-slate-800/80 border-2 border-gray-100 dark:border-slate-700 rounded-2xl text-sm font-bold text-gray-800 dark:text-white outline-none focus:border-brand-primary/50 focus:bg-white dark:focus:bg-slate-800 focus:ring-4 focus:ring-brand-primary/10 transition-all placeholder:text-gray-400`}
                         />
-                        <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+                        <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+                          {searchTerm && (
+                            <button
+                              type="button"
+                              onClick={handleClearSearchInput}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-red-600 hover:bg-red-700 text-white text-[11px] font-black shadow-xs transition-all active:scale-95"
+                              title="Erase search input"
+                              aria-label="Clear search input"
+                            >
+                              <X size={12} strokeWidth={3} />
+                              <span>Clear</span>
+                            </button>
+                          )}
                           {isSearchingGoogle ? (
-                            <div className="flex items-center gap-1 text-xs font-bold text-brand-primary bg-brand-primary/10 px-2.5 py-1 rounded-lg">
+                            <div className="flex items-center gap-1 text-xs font-bold bg-slate-900 dark:bg-slate-700 text-white px-2.5 py-1.5 rounded-full">
                               <Loader2 size={13} className="animate-spin" />
                               <span>Searching</span>
                             </div>
                           ) : (
                             <button
                               type="button"
+                              disabled={!searchTerm.trim()}
                               onClick={() => executeGoogleSearch(searchTerm.trim())}
-                              className="text-[11px] font-black uppercase tracking-wider px-3 py-1.5 rounded-xl bg-brand-primary text-white hover:bg-brand-secondary transition-all shadow-sm"
+                              className="text-[11px] font-black uppercase tracking-wider px-3.5 py-1.5 rounded-full bg-brand-primary text-white hover:bg-brand-secondary transition-all shadow-sm disabled:opacity-45 disabled:cursor-not-allowed"
                             >
                               Search
                             </button>
@@ -656,10 +770,14 @@ export function HotelSelect({
                         {value && !required && (
                           <button 
                             type="button"
-                            onClick={() => { clearSelection(); setIsOpen(false); setSearchTerm(''); }}
-                            className="text-xs font-bold text-gray-500 hover:text-red-500 transition-colors px-3 py-2"
+                            onClick={() => {
+                              clearSelection();
+                              closeModal({ clearSearch: true });
+                            }}
+                            className="inline-flex items-center gap-1.5 text-xs font-extrabold bg-red-600 hover:bg-red-700 text-white rounded-full transition-all px-4 py-2 shadow-sm active:scale-95"
                           >
-                            Clear Selection
+                            <X size={13} strokeWidth={3} />
+                            <span>Clear Selection</span>
                           </button>
                         )}
                       </div>
@@ -668,10 +786,10 @@ export function HotelSelect({
                       <button
                         type="button"
                         onClick={() => {
-                          setCustomHotelData(prev => ({
-                            ...prev,
-                            name: searchTerm || prev.name
-                          }));
+                          setCustomHotelData({
+                            ...INITIAL_CUSTOM_HOTEL_DATA,
+                            name: searchTerm.trim()
+                          });
                           setIsAddingCustom(true);
                         }}
                         className="flex items-center gap-2 py-3 px-5 bg-gradient-to-r from-gray-900 to-gray-800 dark:from-slate-800 dark:to-slate-700 hover:from-brand-primary hover:to-amber-500 text-white rounded-xl text-xs font-extrabold transition-all shadow-md hover:shadow-lg hover:-translate-y-0.5"
@@ -839,9 +957,11 @@ export function HotelSelect({
 
                         <button
                           type="submit"
-                          className="px-6 py-3 rounded-xl bg-brand-primary text-white font-extrabold text-xs shadow-lg shadow-brand-primary/20 hover:bg-brand-secondary transition-all"
+                          disabled={isSavingCustom}
+                          className="px-6 py-3 rounded-full bg-brand-primary text-white font-extrabold text-xs shadow-lg shadow-brand-primary/20 hover:bg-brand-secondary transition-all inline-flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                         >
-                          Save & Select Hotel
+                          {isSavingCustom && <Loader2 size={14} className="animate-spin" />}
+                          <span>{isSavingCustom ? 'Saving Hotel...' : 'Save & Select Hotel'}</span>
                         </button>
                       </div>
                     </form>
