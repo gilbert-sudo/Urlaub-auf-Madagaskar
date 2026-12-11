@@ -19,6 +19,14 @@ const tripSchema = new mongoose.Schema({
   status: { type: String, enum: ['Inquiry', 'Proposal', 'Booked', 'Active', 'Completed'], default: 'Inquiry' },
   itinerary: [{ type: mongoose.Schema.Types.ObjectId, ref: 'ItineraryItem' }],
   shareToken: { type: String, unique: true, sparse: true },
+  shareSettings: {
+    template: { type: String, enum: ['brochure', 'classic'], default: 'brochure' },
+    language: { type: String, enum: ['de', 'en', 'fr'], default: 'de' },
+    showPrice: { type: Boolean, default: true },
+    includeQrCode: { type: Boolean, default: true },
+    includeMap: { type: Boolean, default: true },
+    customMessage: { type: String, trim: true, default: '' }
+  },
   flights: {
     arrival: { date: Date, flightNumber: String, details: String },
     departure: { date: Date, flightNumber: String, details: String }

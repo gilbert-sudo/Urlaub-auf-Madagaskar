@@ -7,14 +7,17 @@ import { buildTripDocumentsData } from '../utils/tripDocuments';
 import { Button } from '../Components/Button';
 import { 
   Folder, FileText, Download, FileCheck, Bed, Map, 
-  ChevronRight, LayoutGrid, List, Search, ArrowLeft
+  ChevronRight, LayoutGrid, List, Search, ArrowLeft, Share2
 } from 'lucide-react';
 import * as htmlToImage from 'html-to-image';
 import { jsPDF } from 'jspdf';
+import { toast } from 'sonner';
 import { ClientItineraryDoc } from '../Components/Documents/ClientItineraryDoc';
 import { DriverItineraryDoc } from '../Components/Documents/DriverItineraryDoc';
 import { ReservationsDoc } from '../Components/Documents/ReservationsDoc';
 import { HotelVoucherDoc } from '../Components/Documents/HotelVoucherDoc';
+import { ShareTripModal } from '../Components/ShareTripModal';
+import { downloadClientTripPdf, normalizeShareSettings } from '../utils/clientTripPdf';
 import { motion, AnimatePresence } from 'framer-motion';
 
 export function DocumentsPage() {
@@ -29,6 +32,7 @@ export function DocumentsPage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedFile, setSelectedFile] = useState(null); // null = no file open, string (id) = open
   const [isGeneratingPDF, setIsGeneratingPDF] = useState(false);
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
 
   useEffect(() => {
     if (status === 'idle') {
@@ -43,10 +47,15 @@ export function DocumentsPage() {
     }
   }, [dispatch, currentPath?._id]);
 
-  const builtDocuments = useMemo(() => {
+  const activeTrip = useMemo(() => {
     if (!currentPath) return null;
-    return buildTripDocumentsData(currentPath, tripEvents, drivers);
-  }, [currentPath, tripEvents, drivers]);
+    return trips.find((t) => t._id === currentPath._id) || currentPath;
+  }, [currentPath, trips]);
+
+  const builtDocuments = useMemo(() => {
+    if (!activeTrip) return null;
+    return buildTripDocumentsData(activeTrip, tripEvents, drivers);
+  }, [activeTrip, tripEvents, drivers]);
 
   const documentTypes = [
     { id: 'client', label: 'Reiseplanung', desc: 'Client Itinerary', icon: Map, component: ClientItineraryDoc, fileName: 'Reiseplanung.pdf', color: 'text-blue-500', bg: 'bg-blue-50 dark:bg-blue-500/10' },
@@ -56,6 +65,31 @@ export function DocumentsPage() {
   ];
 
   const generatePDF = async (docType) => {
+    // Use crisp multi-page A4 vector PDF engine for Client Reiseplanung
+    if (docType?.id === 'client' && activeTrip) {
+      setIsGeneratingPDF(true);
+      try {
+        const shareUrl = activeTrip.shareToken
+          ? `${window.location.origin}/shared/trip/${activeTrip.shareToken}`
+          : '';
+        const saved = normalizeShareSettings(activeTrip.shareSettings);
+        const result = await downloadClientTripPdf({
+          trip: activeTrip,
+          tripEvents,
+          drivers,
+          shareUrl,
+          options: { ...saved, template: 'classic' },
+        });
+        toast.success(`Exported ${result.fileName}`);
+      } catch (error) {
+        console.error('Error generating client PDF', error);
+        toast.error('Failed to generate PDF');
+      } finally {
+        setIsGeneratingPDF(false);
+      }
+      return;
+    }
+
     if (!documentRef.current) return;
     setIsGeneratingPDF(true);
     try {
@@ -262,14 +296,22 @@ export function DocumentsPage() {
             exit={{ opacity: 0, scale: 0.98 }}
             className="bg-slate-100/50 dark:bg-slate-900/50 p-4 sm:p-8 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-inner"
           >
-            <div className="flex justify-between items-center mb-6">
+            <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
               <Button variant="ghost" onClick={() => setSelectedFile(null)} className="gap-2">
                 <ArrowLeft size={16} /> Back to Folder
               </Button>
-              <Button variant="primary" onClick={() => generatePDF(activeDoc)} disabled={isGeneratingPDF} className="gap-2">
-                {isGeneratingPDF ? <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : <Download size={16} />}
-                {isGeneratingPDF ? 'Generating...' : 'Export PDF'}
-              </Button>
+              <div className="flex items-center gap-2.5">
+                {selectedFile === 'client' && currentPath && (
+                  <Button variant="secondary" onClick={() => setIsShareModalOpen(true)} className="gap-2">
+                    <Share2 size={15} />
+                    Share PDF with Client
+                  </Button>
+                )}
+                <Button variant="primary" onClick={() => generatePDF(activeDoc)} disabled={isGeneratingPDF} className="gap-2">
+                  {isGeneratingPDF ? <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : <Download size={16} />}
+                  {isGeneratingPDF ? 'Generating...' : 'Export PDF'}
+                </Button>
+              </div>
             </div>
             
             <div className="relative flex justify-center overflow-x-auto custom-scrollbar w-full pb-8">
@@ -287,6 +329,18 @@ export function DocumentsPage() {
         )}
 
       </AnimatePresence>
+
+      {/* Share Client PDF Modal */}
+      {activeTrip && (
+        <ShareTripModal
+          isOpen={isShareModalOpen}
+          onClose={() => setIsShareModalOpen(false)}
+          trip={activeTrip}
+          tripEvents={tripEvents}
+          drivers={drivers}
+          initialTab="pdf"
+        />
+      )}
     </div>
   );
 }

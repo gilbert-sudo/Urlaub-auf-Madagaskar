@@ -31,12 +31,14 @@ import { TripDatesDisplayer } from '../Components/TripDatesDisplayer';
 import { TripAgendaModal } from '../Components/TripAgendaModal';
 import { TourAgendaModal } from '../Components/TourAgendaModal';
 import { DriverAgendaModal } from '../Components/DriverAgendaModal';
+import { ShareTripModal } from '../Components/ShareTripModal';
 import { DayPicker } from 'react-day-picker';
 import 'react-day-picker/style.css';
 import { resolveStoredHotelPhotoUrl } from '../utils/hotelPhoto';
 import { normalizeDayActivities, getCategoryConfig, getTimeSlotConfig } from '../utils/activityHelpers';
 import { resolveItineraryDayKey, getScheduledDriversForDay } from '../utils/driverHelpers';
 import { buildTripDocumentsData } from '../utils/tripDocuments';
+import { downloadClientTripPdf, normalizeShareSettings } from '../utils/clientTripPdf';
 
 const libraries = ['places'];
 
@@ -93,6 +95,8 @@ export function TripDetailsPage() {
   const [showPdfPreview, setShowPdfPreview] = useState(false);
   const [isAgendaOpen, setIsAgendaOpen] = useState(false);
   const [isTourAgendaOpen, setIsTourAgendaOpen] = useState(false);
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const [shareModalInitialTab, setShareModalInitialTab] = useState('pdf');
   const [selectedDriverForAgenda, setSelectedDriverForAgenda] = useState(null);
   const [driverDocFocusId, setDriverDocFocusId] = useState(null);
   const [logisticsDraft, setLogisticsDraft] = useState(null);
@@ -622,9 +626,31 @@ export function TripDetailsPage() {
   if (!trip) return <div className="p-8">Trip not found.</div>;
 
   const generatePDF = async () => {
+    // Use crisp multi-page A4 vector PDF engine for Client Reiseplanung (unless inline Quick Edit is active)
+    if (activeTab === 'client' && !isEditing) {
+      try {
+        const shareUrl = trip.shareToken
+          ? `${window.location.origin}/shared/trip/${trip.shareToken}`
+          : '';
+        const saved = normalizeShareSettings(trip.shareSettings);
+        const result = await downloadClientTripPdf({
+          trip,
+          tripEvents,
+          drivers,
+          shareUrl,
+          options: { ...saved, template: 'classic' },
+        });
+        toast.success(`Exported ${result.fileName}`);
+      } catch (err) {
+        console.error('Error generating client PDF', err);
+        toast.error('Failed to generate PDF');
+      }
+      return;
+    }
+
     if (!documentRef.current) return;
+    const originalMaxWidth = documentRef.current.style.maxWidth;
     try {
-      const originalMaxWidth = documentRef.current.style.maxWidth;
       documentRef.current.style.maxWidth = '1000px';
 
       const dataUrl = await htmlToImage.toPng(documentRef.current, { 
@@ -660,15 +686,9 @@ export function TripDetailsPage() {
     }
   };
 
-  const handleShareTrip = async () => {
-    try {
-      const result = await dispatch(shareTrip(id)).unwrap();
-      const shareUrl = `${window.location.origin}/shared/trip/${result.shareToken}`;
-      await navigator.clipboard.writeText(shareUrl);
-      toast.success('Share link copied to clipboard!');
-    } catch (err) {
-      toast.error('Failed to generate share link');
-    }
+  const handleShareTrip = (initialTab = 'pdf') => {
+    setShareModalInitialTab(initialTab);
+    setIsShareModalOpen(true);
   };
 
   const handleDateChange = async ({ startDate, endDate, duration }) => {
@@ -772,12 +792,12 @@ export function TripDetailsPage() {
               </button>
 
               <button
-                onClick={handleShareTrip}
+                onClick={() => handleShareTrip('pdf')}
                 className="flex items-center gap-1.5 sm:gap-2 px-3.5 sm:px-4 py-2 rounded-full text-xs font-bold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 shadow-sm transition-all"
-                title="Generate Client Web Share Link"
+                title="Share PDF or Interactive Link with Client"
               >
                 <Share2 size={13} className="text-brand-primary" />
-                <span>Share Link</span>
+                <span>Share</span>
               </button>
 
               <button
@@ -804,6 +824,14 @@ export function TripDetailsPage() {
                   >
                     {showPdfPreview ? <Edit2 size={13} /> : <FileText size={13} />} 
                     {showPdfPreview ? 'Back to Editor' : 'Preview & Export'}
+                  </button>
+                  <button
+                    onClick={() => handleShareTrip('pdf')}
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 transition-colors text-xs font-bold shadow-sm"
+                    title="Share Client PDF or Web Link"
+                  >
+                    <Share2 size={13} />
+                    <span>Share PDF</span>
                   </button>
                   <div className="w-px h-5 bg-slate-200 dark:bg-slate-800 mx-1"></div>
                 </>
@@ -904,8 +932,9 @@ export function TripDetailsPage() {
                   <CalendarCheck size={14} /> <span>Tour Agenda</span>
                 </button>
                 <button
-                  onClick={handleShareTrip}
+                  onClick={() => handleShareTrip('pdf')}
                   className="flex items-center gap-2 bg-white/20 hover:bg-white/30 backdrop-blur-md px-4 py-2 rounded-full transition-all font-bold text-xs shadow-sm border border-white/25 text-white"
+                  title="Share PDF or Interactive Link"
                 >
                   <Share2 size={14} /> <span>Share</span>
                 </button>
@@ -1502,6 +1531,16 @@ export function TripDetailsPage() {
           </div>
         </div>
       )}
+
+      {/* Share Trip Modal (PDF & Interactive Link Delivery) */}
+      <ShareTripModal
+        isOpen={isShareModalOpen}
+        onClose={() => setIsShareModalOpen(false)}
+        trip={trip}
+        tripEvents={tripEvents}
+        drivers={drivers}
+        initialTab={shareModalInitialTab}
+      />
 
       {/* Agenda Modal */}
       <TripAgendaModal 

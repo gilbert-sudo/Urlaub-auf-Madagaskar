@@ -33,10 +33,13 @@ export const deleteTrip = createAsyncThunk('trips/deleteTrip', async (id) => {
   return id; // return the deleted id for reducer
 });
 
-// Generate Share Token
-export const shareTrip = createAsyncThunk('trips/shareTrip', async (id) => {
-  const response = await axios.post(`${API_URL}/api/trips/${id}/share`);
-  return response.data;
+// Generate Share Token (and optionally persist client share / PDF preferences)
+export const shareTrip = createAsyncThunk('trips/shareTrip', async (payload) => {
+  const id = typeof payload === 'string' ? payload : payload.id;
+  const shareSettings = typeof payload === 'object' && payload !== null ? payload.shareSettings : undefined;
+  const body = shareSettings ? { shareSettings } : {};
+  const response = await axios.post(`${API_URL}/api/trips/${id}/share`, body);
+  return { id, ...response.data };
 });
 
 // Fetch Shared Trip
@@ -134,8 +137,18 @@ const tripsSlice = createSlice({
       })
       // ----- SHARE TRIP -----
       .addCase(shareTrip.fulfilled, (state, action) => {
-        if (state.currentTrip) {
+        if (state.currentTrip && (!action.payload.id || state.currentTrip._id === action.payload.id)) {
           state.currentTrip.shareToken = action.payload.shareToken;
+          if (action.payload.shareSettings) {
+            state.currentTrip.shareSettings = action.payload.shareSettings;
+          }
+        }
+        const idx = state.items.findIndex((t) => t._id === action.payload.id);
+        if (idx !== -1) {
+          state.items[idx].shareToken = action.payload.shareToken;
+          if (action.payload.shareSettings) {
+            state.items[idx].shareSettings = action.payload.shareSettings;
+          }
         }
       })
       // ----- FETCH SHARED TRIP -----

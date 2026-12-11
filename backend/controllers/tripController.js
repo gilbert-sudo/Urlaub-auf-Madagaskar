@@ -2,6 +2,39 @@ const crypto = require('crypto');
 const Trip = require('../models/Trip');
 const ItineraryItem = require('../models/ItineraryItem');
 const DriverEvent = require('../models/DriverEvent');
+const { isTemporaryGooglePhotoUrl } = require('../utils/photoHelper');
+
+const DEFAULT_SHARE_SETTINGS = {
+  template: 'brochure',
+  language: 'de',
+  showPrice: true,
+  includeQrCode: true,
+  includeMap: true,
+  customMessage: ''
+};
+
+const VALID_SHARE_TEMPLATES = new Set(['brochure', 'classic']);
+const VALID_SHARE_LANGUAGES = new Set(['de', 'en', 'fr']);
+
+const sanitizeShareSettings = (raw, existing = {}) => {
+  const base = {
+    ...DEFAULT_SHARE_SETTINGS,
+    ...(existing && typeof existing === 'object' ? existing : {})
+  };
+  if (!raw || typeof raw !== 'object') {
+    return base;
+  }
+  return {
+    template: VALID_SHARE_TEMPLATES.has(raw.template) ? raw.template : base.template,
+    language: VALID_SHARE_LANGUAGES.has(raw.language) ? raw.language : base.language,
+    showPrice: typeof raw.showPrice === 'boolean' ? raw.showPrice : base.showPrice,
+    includeQrCode: typeof raw.includeQrCode === 'boolean' ? raw.includeQrCode : base.includeQrCode,
+    includeMap: typeof raw.includeMap === 'boolean' ? raw.includeMap : base.includeMap,
+    customMessage: typeof raw.customMessage === 'string'
+      ? raw.customMessage.trim().slice(0, 1000)
+      : (base.customMessage || '')
+  };
+};
 
 exports.getAllTrips = async (req, res) => {
   try {
@@ -98,6 +131,9 @@ const sanitizeTripData = (data) => {
       hotels: typeof raw.hotels === 'string' ? raw.hotels.trim() : '',
       byDriver: cleanedByDriver
     };
+  }
+  if (sanitized.shareSettings && typeof sanitized.shareSettings === 'object') {
+    sanitized.shareSettings = sanitizeShareSettings(sanitized.shareSettings);
   }
   return sanitized;
 };
@@ -237,14 +273,36 @@ exports.generateShareToken = async (req, res) => {
   try {
     const trip = await Trip.findById(req.params.id);
     if (!trip) return res.status(404).json({ message: 'Trip not found' });
-    
+
+    let shouldSave = false;
+
     // Generate a secure random token if one doesn't exist
     if (!trip.shareToken) {
       trip.shareToken = crypto.randomBytes(16).toString('hex');
+      shouldSave = true;
+    }
+
+    // Persist optional client share / PDF preferences alongside the token
+    if (req.body && req.body.shareSettings && typeof req.body.shareSettings === 'object') {
+      const existingObj = trip.shareSettings && typeof trip.shareSettings.toObject === 'function'
+        ? trip.shareSettings.toObject()
+        : (trip.shareSettings || {});
+      trip.shareSettings = sanitizeShareSettings(req.body.shareSettings, existingObj);
+      shouldSave = true;
+    }
+
+    if (shouldSave) {
       await trip.save();
     }
-    
-    res.json({ shareToken: trip.shareToken });
+
+    const savedSettings = trip.shareSettings && typeof trip.shareSettings.toObject === 'function'
+      ? trip.shareSettings.toObject()
+      : (trip.shareSettings || {});
+
+    res.json({
+      shareToken: trip.shareToken,
+      shareSettings: sanitizeShareSettings(savedSettings)
+    });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -258,20 +316,37 @@ exports.getSharedTrip = async (req, res) => {
       .populate({
         path: 'itinerary',
         populate: [
-          { path: 'hotel', select: 'name address city coordinates photoData photoMimeType photoUrl placeId' }
+          { path: 'hotel', select: 'name address city coordinates photoUrl placeId' }
         ]
       });
-      
+
     if (!trip) return res.status(404).json({ message: 'Trip not found or link invalid' });
 
-    const driverEvents = await DriverEvent.find({ tripId: trip._id })
-      .populate('driverId', 'name avatar driverType vehicleType languages')
-      .sort({ start: 1 });
-
     const tripObj = trip.toObject();
-    delete tripObj.driverLogistics; // Keep internal driver expense/logistics private from client share links
-    tripObj.driverEvents = driverEvents;
-    
+    const resolvedShareSettings = sanitizeShareSettings(tripObj.shareSettings);
+    tripObj.shareSettings = resolvedShareSettings;
+
+    // Keep internal driver expense/logistics private from client share links
+    delete tripObj.driverLogistics;
+
+    // Respect agency privacy toggles for client share links
+    if (resolvedShareSettings.showPrice === false) {
+      delete tripObj.totalPrice;
+    }
+
+    // Sanitize any legacy expiring Google hotel photo URLs
+    if (Array.isArray(tripObj.itinerary)) {
+      tripObj.itinerary = tripObj.itinerary.map((day) => {
+        if (day?.hotel && isTemporaryGooglePhotoUrl(day.hotel.photoUrl)) {
+          return { ...day, hotel: { ...day.hotel, photoUrl: '' } };
+        }
+        return day;
+      });
+    }
+
+    // Keep driver assignments private from client-facing shared links
+    tripObj.driverEvents = [];
+
     res.json(tripObj);
   } catch (err) {
     res.status(500).json({ message: err.message });

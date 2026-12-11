@@ -1,30 +1,110 @@
-import React, { useEffect, useState, useRef } from 'react';
-import { useParams } from 'react-router-dom';
+import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react';
+import { useParams, useSearchParams } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { fetchSharedTrip } from '../store/slices/tripsSlice';
 import { GoogleMap, useJsApiLoader, MarkerF, InfoWindowF, PolylineF, OverlayViewF, OverlayView } from '@react-google-maps/api';
-import { MapPin, Calendar, Bed, Car, Clock, Phone, Map as MapIcon, Compass, CheckCircle2, XCircle, Info, Plane, List } from 'lucide-react';
+import {
+  MapPin, Calendar, Bed, Clock, Phone, Map as MapIcon, Compass,
+  CheckCircle2, XCircle, Plane, List, Download, FileText, Loader2,
+  Euro, Utensils, Mail, Sparkles, ChevronDown
+} from 'lucide-react';
+import { toast } from 'sonner';
 import { resolveStoredHotelPhotoUrl } from '../utils/hotelPhoto';
 import { normalizeDayActivities, getCategoryConfig, getTimeSlotConfig } from '../utils/activityHelpers';
-import { resolveItineraryDayKey, getScheduledDriversForDay } from '../utils/driverHelpers';
+import { resolveTripMealPlan } from '../utils/tripLogisticsHelpers';
+import {
+  normalizeShareSettings,
+  downloadClientTripPdf,
+  AGENCY_INFO,
+  PDF_I18N,
+} from '../utils/clientTripPdf';
 
 const libraries = ['places'];
 
 export function SharedTripPage() {
   const { token } = useParams();
+  const [searchParams] = useSearchParams();
   const dispatch = useDispatch();
   const { currentTrip: trip, loading, error } = useSelector((state) => state.trips);
   
   const [activeMarker, setActiveMarker] = useState(null);
   const [activeDayIndex, setActiveDayIndex] = useState(0);
   const [mobileView, setMobileView] = useState('list'); // 'list' or 'map'
-  
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [showPdfMenu, setShowPdfMenu] = useState(false);
+  const [autoPdfBannerVisible, setAutoPdfBannerVisible] = useState(false);
+
+  const autoDownloadTriggeredRef = useRef(false);
+  const pdfMenuRef = useRef(null);
   const observerRef = useRef(null);
   const mapRef = useRef(null);
   const isAutoScrolling = useRef(false);
   const [directionsResponses, setDirectionsResponses] = useState([]);
   const [failedSegments, setFailedSegments] = useState([]);
   const [locationData, setLocationData] = useState({});
+
+  const requestedDownloadPdf = searchParams.get('download') === 'pdf';
+  const queryTemplate = searchParams.get('template');
+  const queryLang = searchParams.get('lang');
+
+  const resolvedPdfSettings = useMemo(() => {
+    const base = normalizeShareSettings(trip?.shareSettings);
+    return {
+      ...base,
+      template: queryTemplate === 'classic' || queryTemplate === 'brochure' ? queryTemplate : base.template,
+      language: ['de', 'en', 'fr'].includes(queryLang) ? queryLang : base.language,
+    };
+  }, [trip?.shareSettings, queryTemplate, queryLang]);
+
+  const uiText = PDF_I18N[resolvedPdfSettings.language] || PDF_I18N.en;
+
+  const handleDownloadPdf = useCallback(
+    async (overrides = {}) => {
+      if (!trip || isDownloadingPdf) return;
+      setIsDownloadingPdf(true);
+      setShowPdfMenu(false);
+      try {
+        const currentUrl = `${window.location.origin}/shared/trip/${token}`;
+        const result = await downloadClientTripPdf({
+          trip,
+          tripEvents: trip.driverEvents || [],
+          drivers: [],
+          shareUrl: currentUrl,
+          options: {
+            ...resolvedPdfSettings,
+            ...overrides,
+          },
+        });
+        toast.success(`Downloaded ${result.fileName}`);
+      } catch (err) {
+        console.error('Failed to download client PDF:', err);
+        toast.error('Could not generate PDF. Please try again.');
+      } finally {
+        setIsDownloadingPdf(false);
+      }
+    },
+    [trip, token, resolvedPdfSettings, isDownloadingPdf]
+  );
+
+  // Close PDF dropdown menu on outside click
+  useEffect(() => {
+    if (!showPdfMenu) return;
+    const onDocClick = (e) => {
+      if (pdfMenuRef.current && !pdfMenuRef.current.contains(e.target)) {
+        setShowPdfMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [showPdfMenu]);
+
+  // Auto-trigger PDF download when opened via a direct PDF share link (?download=pdf)
+  useEffect(() => {
+    if (!requestedDownloadPdf || !trip || loading || autoDownloadTriggeredRef.current) return;
+    autoDownloadTriggeredRef.current = true;
+    setAutoPdfBannerVisible(true);
+    handleDownloadPdf();
+  }, [requestedDownloadPdf, trip, loading, handleDownloadPdf]);
 
   const handleScrollToDay = (index) => {
     setActiveMarker(index);
@@ -319,34 +399,131 @@ export function SharedTripPage() {
       >
         
         {/* Header Hero Section */}
-        <div className="relative shrink-0 p-6 md:p-8 overflow-hidden text-white bg-brand-primary rounded-b-[2.5rem] md:rounded-br-[3rem] md:rounded-bl-none shadow-lg z-10">
-          <div className="absolute inset-0 bg-gradient-to-br from-brand-900 via-brand-primary to-brand-400 opacity-95"></div>
-          <div className="absolute -bottom-10 -right-10 w-48 h-48 bg-white/10 rounded-full blur-2xl pointer-events-none"></div>
+        <div className="relative shrink-0 p-6 md:p-7 overflow-visible text-white bg-brand-primary rounded-b-[2.5rem] md:rounded-br-[3rem] md:rounded-bl-none shadow-lg z-30">
+          <div className="absolute inset-0 bg-gradient-to-br from-brand-900 via-brand-primary to-brand-400 opacity-95 rounded-b-[2.5rem] md:rounded-br-[3rem] md:rounded-bl-none overflow-hidden">
+            <div className="absolute -bottom-10 -right-10 w-48 h-48 bg-white/10 rounded-full blur-2xl pointer-events-none"></div>
+          </div>
           
           <div className="relative z-10 flex flex-col gap-4">
             <div>
-              <div className="inline-flex px-3 py-1 bg-white/20 backdrop-blur-md rounded-full text-xs font-extrabold mb-2.5 uppercase tracking-[0.15em] text-white border border-white/20">
-                {trip.status === 'Completed' ? 'Completed' : 'Upcoming Adventure'}
+              <div className="flex items-center justify-between gap-2 mb-2.5">
+                <div className="inline-flex px-3 py-1 bg-white/20 backdrop-blur-md rounded-full text-[11px] font-extrabold uppercase tracking-[0.15em] text-white border border-white/20">
+                  {trip.status === 'Completed' ? 'Completed' : 'Upcoming Adventure'}
+                </div>
+
+                {/* Download PDF Control (1-click + Style Switcher) */}
+                <div className="relative flex items-center" ref={pdfMenuRef}>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadPdf()}
+                    disabled={isDownloadingPdf}
+                    className="inline-flex items-center gap-1.5 pl-3.5 pr-2.5 py-1.5 rounded-l-full bg-white text-brand-primary hover:bg-amber-50 font-black text-xs shadow-md transition-all active:scale-95 disabled:opacity-70"
+                    title="Download A4 PDF Itinerary"
+                  >
+                    {isDownloadingPdf ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : (
+                      <Download size={13} />
+                    )}
+                    <span>{isDownloadingPdf ? 'PDF...' : 'Download PDF'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowPdfMenu((v) => !v)}
+                    disabled={isDownloadingPdf}
+                    className="px-2 py-1.5 rounded-r-full bg-white/90 hover:bg-amber-50 text-brand-primary border-l border-brand-primary/15 shadow-md transition-all"
+                    title="Choose PDF style or language"
+                  >
+                    <ChevronDown size={13} />
+                  </button>
+
+                  {showPdfMenu && (
+                    <div className="absolute right-0 top-full mt-2 w-56 bg-white rounded-2xl shadow-2xl border border-slate-200 p-2 text-slate-800 z-50 animate-in fade-in zoom-in-95 duration-150">
+                      <div className="px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-slate-400">
+                        Download Format
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadPdf({ template: 'brochure' })}
+                        className="w-full px-2.5 py-2 rounded-xl hover:bg-slate-50 text-left flex items-center gap-2.5 transition-colors"
+                      >
+                        <Sparkles size={14} className="text-brand-primary shrink-0" />
+                        <div>
+                          <div className="text-xs font-extrabold text-slate-900">Luxury Brochure</div>
+                          <div className="text-[10px] text-slate-500">Cover, route map & photos</div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadPdf({ template: 'classic' })}
+                        className="w-full px-2.5 py-2 rounded-xl hover:bg-slate-50 text-left flex items-center gap-2.5 transition-colors"
+                      >
+                        <FileText size={14} className="text-brand-primary shrink-0" />
+                        <div>
+                          <div className="text-xs font-extrabold text-slate-900">Classic Table</div>
+                          <div className="text-[10px] text-slate-500">Compact printable A4 table</div>
+                        </div>
+                      </button>
+                      <div className="my-1.5 border-t border-slate-100" />
+                      <div className="px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-slate-400">
+                        Language
+                      </div>
+                      <div className="grid grid-cols-3 gap-1 px-1.5 pb-1">
+                        {[
+                          { id: 'de', label: 'DE' },
+                          { id: 'en', label: 'EN' },
+                          { id: 'fr', label: 'FR' },
+                        ].map((l) => (
+                          <button
+                            key={l.id}
+                            type="button"
+                            onClick={() => handleDownloadPdf({ language: l.id })}
+                            className={`py-1 rounded-lg text-[11px] font-black transition-colors ${
+                              resolvedPdfSettings.language === l.id
+                                ? 'bg-brand-primary text-white'
+                                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                            }`}
+                          >
+                            {l.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
-              <h1 className="text-4xl md:text-5xl font-black font-display tracking-tight leading-tight drop-shadow-sm">{trip.title}</h1>
+
+              <h1 className="text-3xl md:text-4xl font-black font-display tracking-tight leading-tight drop-shadow-sm">{trip.title}</h1>
               <p className="text-white/90 font-bold mt-2 text-sm uppercase tracking-wider flex items-center gap-1.5 w-fit">
-                For {trip.client?.name} • {(trip.client?.paxAdults || 0) + (trip.client?.paxChildren || 0)} Guests
+                {uiText.preparedFor} {trip.client?.name} • {(trip.client?.paxAdults || 0) + (trip.client?.paxChildren || 0)} {uiText.guestPlural}
               </p>
             </div>
             
-            <div className="grid grid-cols-2 gap-3 mt-1">
-              <div className="bg-black/20 backdrop-blur-sm rounded-[1.5rem] p-3 flex flex-col gap-1 border border-white/10">
-                <span className="text-xs font-extrabold uppercase text-white/70 tracking-widest flex items-center gap-1"><Calendar size={14}/> Dates</span>
-                <span className="text-base md:text-lg font-black tracking-tight drop-shadow-sm whitespace-nowrap">
+            <div className="grid grid-cols-2 gap-2.5 mt-1">
+              <div className="bg-black/20 backdrop-blur-sm rounded-[1.25rem] p-3 flex flex-col gap-0.5 border border-white/10">
+                <span className="text-[11px] font-extrabold uppercase text-white/70 tracking-widest flex items-center gap-1"><Calendar size={13}/> {uiText.dates}</span>
+                <span className="text-sm md:text-base font-black tracking-tight drop-shadow-sm whitespace-nowrap">
                   {trip.startDate && trip.endDate 
-                    ? `${new Date(trip.startDate).toLocaleDateString(undefined, { month: 'short', day: 'numeric'})} - ${new Date(trip.endDate).toLocaleDateString(undefined, { month: 'short', day: 'numeric'})}`
-                    : 'Dates TBD'}
+                    ? `${new Date(trip.startDate).toLocaleDateString(uiText.locale, { month: 'short', day: 'numeric'})} - ${new Date(trip.endDate).toLocaleDateString(uiText.locale, { month: 'short', day: 'numeric'})}`
+                    : uiText.datesTbd}
                 </span>
               </div>
-              <div className="bg-black/20 backdrop-blur-sm rounded-[1.5rem] p-3 flex flex-col gap-1 border border-white/10">
-                <span className="text-xs font-extrabold uppercase text-white/70 tracking-widest flex items-center gap-1"><Clock size={14}/> Duration</span>
-                <span className="text-base md:text-lg font-black tracking-tight drop-shadow-sm">{trip.duration} Days</span>
+              <div className="bg-black/20 backdrop-blur-sm rounded-[1.25rem] p-3 flex flex-col gap-0.5 border border-white/10">
+                <span className="text-[11px] font-extrabold uppercase text-white/70 tracking-widest flex items-center gap-1"><Clock size={13}/> {uiText.duration}</span>
+                <span className="text-sm md:text-base font-black tracking-tight drop-shadow-sm">{trip.duration} {uiText.daysUnit(trip.duration)}</span>
               </div>
+              <div className="bg-black/20 backdrop-blur-sm rounded-[1.25rem] p-3 flex flex-col gap-0.5 border border-white/10">
+                <span className="text-[11px] font-extrabold uppercase text-white/70 tracking-widest flex items-center gap-1"><Utensils size={13}/> {uiText.mealPlan}</span>
+                <span className="text-xs md:text-sm font-black tracking-tight drop-shadow-sm truncate">{resolveTripMealPlan(trip)}</span>
+              </div>
+              {resolvedPdfSettings.showPrice && trip.totalPrice !== undefined && trip.totalPrice !== null && (
+                <div className="bg-amber-400/20 backdrop-blur-sm rounded-[1.25rem] p-3 flex flex-col gap-0.5 border border-amber-300/35">
+                  <span className="text-[11px] font-extrabold uppercase text-amber-200 tracking-widest flex items-center gap-1"><Euro size={13}/> {uiText.priceLabel}</span>
+                  <span className="text-sm md:text-base font-black tracking-tight text-white drop-shadow-sm">
+                    € {Number(trip.totalPrice).toLocaleString()}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -354,6 +531,41 @@ export function SharedTripPage() {
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto scrollbar-none pb-24 md:pb-8 bg-gray-50/50">
           <div className="p-4 md:p-6 space-y-6">
+
+            {/* Direct PDF Download Confirmation Banner (when opened via ?download=pdf) */}
+            {autoPdfBannerVisible && (
+              <div className="bg-slate-900 text-white rounded-[1.5rem] p-4 flex items-center justify-between gap-3 shadow-lg">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-brand-primary text-white flex items-center justify-center shrink-0">
+                    <FileText size={18} />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-black text-white">Your PDF Itinerary is Ready</p>
+                    <p className="text-[11px] text-slate-300">If download didn&apos;t start automatically, click Download.</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadPdf()}
+                  disabled={isDownloadingPdf}
+                  className="px-4 py-2 rounded-full bg-brand-primary text-white text-xs font-bold shrink-0 hover:bg-brand-secondary transition-colors"
+                >
+                  {isDownloadingPdf ? '...' : 'Download'}
+                </button>
+              </div>
+            )}
+
+            {/* Optional Personal Welcome Note from Agency */}
+            {resolvedPdfSettings.customMessage && (
+              <div className="bg-white rounded-[1.75rem] p-5 shadow-sm">
+                <div className="inline-flex items-center px-3 py-1 rounded-full bg-brand-accent text-brand-secondary text-[10px] font-black uppercase tracking-widest mb-2.5">
+                  {uiText.welcomeNoteTitle} — {AGENCY_INFO.director}
+                </div>
+                <p className="text-sm text-gray-800 italic leading-relaxed whitespace-pre-line">
+                  {resolvedPdfSettings.customMessage}
+                </p>
+              </div>
+            )}
             
             {/* Quick Info (Flights) */}
             {(trip.flights?.arrival || trip.flights?.departure) && (
@@ -488,39 +700,17 @@ export function SharedTripPage() {
                         );
                       })()}
 
-                      {(() => {
-                        const dayKey = resolveItineraryDayKey(day, index, trip.startDate);
-                        const dayDrivers = getScheduledDriversForDay(dayKey, trip.driverEvents || []);
-                        if (!day.hotel?.name && dayDrivers.length === 0) return null;
-                        return (
-                          <div className="flex flex-wrap gap-2 mt-2 pl-[3.75rem]">
-                            {day.hotel?.name && (
-                              <div className="flex items-center gap-1.5 bg-orange-50 px-3 py-1.5 rounded-full border border-orange-100/50">
-                                <Bed size={14} className="text-orange-500 shrink-0" />
-                                <span className="text-[13px] font-bold text-gray-800 truncate max-w-[160px]">{day.hotel.name}</span>
-                              </div>
-                            )}
-                            {dayDrivers.map((m) => {
-                              const TypeIcon = m.typeConfig.icon;
-                              return (
-                                <div
-                                  key={m.event._id}
-                                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-black ${m.typeConfig.solidBadgeClass}`}
-                                >
-                                  <TypeIcon size={13} className="shrink-0" />
-                                  <span className="truncate max-w-[160px]">
-                                    {m.driver.name}
-                                    {m.driverType !== 'Normal' &&
-                                      (m.driver.name || '').trim().toLowerCase() !== m.typeConfig.shortLabel.toLowerCase()
-                                      ? ` • ${m.typeConfig.shortLabel}`
-                                      : ''}
-                                  </span>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        );
-                      })()}
+                      {day.hotel?.name && (
+                        <div className="mt-2 pt-2.5 border-t border-gray-100 pl-[3.75rem] flex items-center gap-2 text-xs">
+                          <Bed size={14} className="text-brand-primary shrink-0" />
+                          <span className="font-bold uppercase tracking-wider text-[10px] text-gray-400">
+                            {uiText.hotel}
+                          </span>
+                          <span className="font-bold text-gray-800 truncate">
+                            {day.hotel.name}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -559,11 +749,28 @@ export function SharedTripPage() {
               )}
             </div>
             
-            {/* Footer */}
-            <div className="pt-4 pb-8 flex flex-col items-center justify-center text-center opacity-50">
-              <Info size={18} className="mb-2 text-gray-400" />
-              <p className="text-xs font-bold text-gray-500 uppercase tracking-widest">Planned with care by</p>
-              <p className="text-sm font-black text-gray-800">Urlaub auf Madagaskar</p>
+            {/* Footer & Agency Contact */}
+            <div className="pt-4 pb-8 flex flex-col items-center justify-center text-center gap-2">
+              <img src="/assets/logo.png" alt={AGENCY_INFO.name} className="h-10 object-contain opacity-90 mb-1" />
+              <p className="text-[11px] font-bold text-gray-400 uppercase tracking-widest">Planned with care by</p>
+              <p className="text-sm font-black text-gray-800">{AGENCY_INFO.name}</p>
+              <div className="flex flex-wrap items-center justify-center gap-3 text-xs font-semibold text-gray-500 mt-1">
+                <a href={`tel:${AGENCY_INFO.phone.replace(/\s+/g, '')}`} className="inline-flex items-center gap-1 hover:text-brand-primary transition-colors">
+                  <Phone size={12} /> {AGENCY_INFO.phone}
+                </a>
+                <a href={`mailto:${AGENCY_INFO.email}`} className="inline-flex items-center gap-1 hover:text-brand-primary transition-colors">
+                  <Mail size={12} /> {AGENCY_INFO.email}
+                </a>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleDownloadPdf()}
+                disabled={isDownloadingPdf}
+                className="mt-3 inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-brand-primary text-white text-xs font-bold shadow-lg shadow-brand-primary/20 hover:bg-brand-secondary transition-all"
+              >
+                {isDownloadingPdf ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+                <span>{isDownloadingPdf ? 'Generating PDF...' : 'Download Offline PDF'}</span>
+              </button>
             </div>
           </div>
         </div>
@@ -714,35 +921,12 @@ export function SharedTripPage() {
                             </div>
                           )}
 
-                          <div className="flex flex-wrap gap-1.5 mt-2">
-                            {item.hotel?.name && (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 text-[10px] font-bold border border-blue-200/60 shadow-sm">
-                                <Bed size={12} /> <span className="line-clamp-1">{item.hotel.name}</span>
-                              </span>
-                            )}
-                            {(() => {
-                              const dayKey = resolveItineraryDayKey(item, index, trip.startDate);
-                              const dayDrivers = getScheduledDriversForDay(dayKey, trip.driverEvents || []);
-                              return dayDrivers.map((m) => {
-                                const TypeIcon = m.typeConfig.icon;
-                                return (
-                                  <span
-                                    key={m.event._id}
-                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-black shadow-sm ${m.typeConfig.solidBadgeClass}`}
-                                  >
-                                    <TypeIcon size={11} />
-                                    <span className="line-clamp-1">
-                                      {m.driver.name}
-                                      {m.driverType !== 'Normal' &&
-                                        (m.driver.name || '').trim().toLowerCase() !== m.typeConfig.shortLabel.toLowerCase()
-                                        ? ` (${m.typeConfig.shortLabel})`
-                                        : ''}
-                                    </span>
-                                  </span>
-                                );
-                              });
-                            })()}
-                          </div>
+                          {item.hotel?.name && (
+                            <div className="mt-2 pt-2 border-t border-gray-100 flex items-center gap-1.5 text-[11px] text-gray-700">
+                              <Bed size={12} className="text-brand-primary shrink-0" />
+                              <span className="font-bold line-clamp-1">{item.hotel.name}</span>
+                            </div>
+                          )}
                         </div>
                       </div>
                     </InfoWindowF>
