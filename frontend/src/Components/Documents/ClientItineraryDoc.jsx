@@ -94,11 +94,18 @@ export function ClientItineraryDoc({ data, isEditing }) {
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
-            {docData.itinerary.map((row) => (
-              <tr key={row.id} className="hover:bg-gray-50/50 transition-colors">
+            {docData.itinerary.map((row) => {
+              const isFlightDay = row.transportMode === 'flight';
+              return (
+              <tr key={row.id} className={isFlightDay ? 'bg-amber-50/70 hover:bg-amber-50 transition-colors' : 'hover:bg-gray-50/50 transition-colors'}>
                 <td className="py-3 px-5 text-sm font-black text-gray-400" contentEditable={isEditing} suppressContentEditableWarning>{row.id}</td>
                 <td className="py-3 px-5 text-sm font-bold text-gray-600" contentEditable={isEditing} suppressContentEditableWarning>{row.date}</td>
                 <td className="py-3 px-5 text-sm font-bold align-top">
+                  {isFlightDay && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[9px] font-black uppercase tracking-wider mb-1.5">
+                      <Plane className="w-2.5 h-2.5" /> Inlandsflug
+                    </span>
+                  )}
                   {Array.isArray(row.activityItems) && row.activityItems.length > 0 ? (
                     <div className="space-y-1.5">
                       {row.activityItems.map((act, aIdx) => {
@@ -136,7 +143,8 @@ export function ClientItineraryDoc({ data, isEditing }) {
                 <td className="py-3 px-5 text-sm font-bold text-brand-primary" contentEditable={isEditing} suppressContentEditableWarning>{row.hotel}</td>
                 <td className="py-3 px-5 text-sm font-medium text-gray-600" contentEditable={isEditing} suppressContentEditableWarning>{row.driver}</td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -167,9 +175,18 @@ export function ClientItineraryDoc({ data, isEditing }) {
             </thead>
             <tbody className="divide-y divide-gray-100">
               {docData.flights.map((flight) => (
-                <tr key={flight.id}>
+                <tr key={flight.id} className={flight.isDomestic ? 'bg-indigo-50/50' : ''}>
                   <td className="py-3 px-5 text-sm font-bold text-gray-600" contentEditable={isEditing} suppressContentEditableWarning>{flight.date}</td>
-                  <td className="py-3 px-5 text-sm font-bold" contentEditable={isEditing} suppressContentEditableWarning>{flight.route}</td>
+                  <td className="py-3 px-5 text-sm font-bold" contentEditable={isEditing} suppressContentEditableWarning>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span>{flight.route}</span>
+                      {flight.isDomestic && (
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[9px] font-black uppercase tracking-wider">
+                          Inlandsflug
+                        </span>
+                      )}
+                    </div>
+                  </td>
                   <td className="py-3 px-5 text-sm font-medium text-gray-600" contentEditable={isEditing} suppressContentEditableWarning>{flight.flightNo}</td>
                   <td className="py-3 px-5 text-sm font-medium text-gray-600" contentEditable={isEditing} suppressContentEditableWarning>{flight.details}</td>
                 </tr>

@@ -23,6 +23,15 @@ import {
   resolveHotelObject,
   getHotelId
 } from '../utils/itineraryStayHelpers';
+import {
+  TRANSPORT_MODES,
+  MADAGASCAR_AIRPORTS,
+  MADAGASCAR_AIRLINES,
+  resolveDayTransportMode,
+  getTransportModeConfig,
+  findDomesticFlightForDay,
+  formatDomesticRoute
+} from '../utils/flightHelpers';
 import { DatePicker } from './DatePicker';
 import { HotelSelect } from './HotelSelect';
 import { DriverSelect } from './DriverSelect';
@@ -30,7 +39,7 @@ import { DriverAgendaModal } from './DriverAgendaModal';
 import { TourAgendaModal } from './TourAgendaModal';
 import { ActivityBuilder } from './ActivityBuilder';
 import { Button } from './Button';
-import { Plus, Trash2, Save, Map, ChevronRight, MapPin, CalendarDays, Navigation, Maximize2, X, Globe, Search, Bed, Car, CalendarCheck, Calendar as CalendarIcon } from 'lucide-react';
+import { Plus, Trash2, Save, Map, ChevronRight, MapPin, CalendarDays, Navigation, Maximize2, X, Globe, Search, Bed, Car, Plane, ArrowRight, CalendarCheck, Calendar as CalendarIcon } from 'lucide-react';
 import { GoogleMap, MarkerF, Autocomplete } from '@react-google-maps/api';
 
 const SHARED_INPUT_CLASS = "w-full px-5 py-4 rounded-2xl border-2 border-gray-100 bg-gray-50/50 hover:bg-gray-50 hover:border-gray-200 focus:bg-white focus:border-brand-primary/40 focus:ring-4 focus:ring-brand-primary/10 outline-none transition-all font-semibold text-sm text-gray-800 placeholder:text-gray-400";
@@ -55,6 +64,8 @@ export function ItineraryManager({ trip }) {
     notes: ''
   });
   const [isAssigningDriver, setIsAssigningDriver] = useState(false);
+  const [domesticFlights, setDomesticFlights] = useState([]);
+  const [domesticFlightsTouched, setDomesticFlightsTouched] = useState(false);
   const sidebarRef = useRef(null);
   const searchBoxRef = useRef(null);
 
@@ -98,6 +109,19 @@ export function ItineraryManager({ trip }) {
   };
 
   useEffect(() => {
+    const tripDomestic = Array.isArray(trip?.flights?.domestic) ? trip.flights.domestic : [];
+    setDomesticFlights(tripDomestic.map((f) => ({
+      ...f,
+      date: f?.date ? new Date(f.date).toISOString() : '',
+      dayNumber: f?.dayNumber ?? '',
+      from: f?.from || '',
+      to: f?.to || '',
+      airline: f?.airline || '',
+      flightNumber: f?.flightNumber || '',
+      details: f?.details || ''
+    })));
+    setDomesticFlightsTouched(false);
+
     if (trip && trip.itinerary) {
       dispatch(setItinerary(trip.itinerary.map(day => ({
         dayNumber: day.dayNumber,
@@ -106,16 +130,47 @@ export function ItineraryManager({ trip }) {
         activityItems: normalizeDayActivities(day),
         hotel: day.hotel?._id || day.hotel || '',
         stayGroupId: day.stayGroupId || '',
+        transportMode: resolveDayTransportMode(day, tripDomestic),
         locationDetails: day.locationDetails || '',
         coordinates: day.coordinates || { lat: -18.8792, lng: 47.5079 }
       }))));
     } else {
-      dispatch(setItinerary([{ dayNumber: 1, date: '', activities: '', activityItems: [], hotel: '', stayGroupId: '', locationDetails: '', coordinates: { lat: -18.8792, lng: 47.5079 } }]));
+      dispatch(setItinerary([{ dayNumber: 1, date: '', activities: '', activityItems: [], hotel: '', stayGroupId: '', transportMode: 'car', locationDetails: '', coordinates: { lat: -18.8792, lng: 47.5079 } }]));
     }
   }, [trip, dispatch]);
 
   const handleItineraryChange = (index, field, value) => {
     dispatch(updateDay({ index, data: { [field]: value } }));
+  };
+
+  const handleDayFlightFieldChange = (dayNum, dayDate, field, value) => {
+    setDomesticFlightsTouched(true);
+    setDomesticFlights((prev) => {
+      const idx = prev.findIndex((f) => Number(f.dayNumber) === Number(dayNum));
+      if (idx !== -1) {
+        const next = [...prev];
+        next[idx] = { ...next[idx], [field]: value };
+        if (!next[idx].date && dayDate) {
+          const parsed = parseDayKeyToLocalDate(dayDate);
+          if (parsed) next[idx].date = parsed.toISOString();
+        }
+        return next;
+      }
+      const parsedDate = dayDate ? parseDayKeyToLocalDate(dayDate) : null;
+      return [
+        ...prev,
+        {
+          dayNumber: Number(dayNum),
+          date: parsedDate ? parsedDate.toISOString() : '',
+          from: '',
+          to: '',
+          airline: 'Madagascar Airlines',
+          flightNumber: '',
+          details: '',
+          [field]: value
+        }
+      ];
+    });
   };
 
   // Handle hotel selection: auto-assign coordinates & City - Hotel Name
@@ -152,6 +207,7 @@ export function ItineraryManager({ trip }) {
       activityItems: [],
       hotel: '', 
       stayGroupId: '',
+      transportMode: 'car',
       locationDetails: '', 
       coordinates: { lat: -18.8792, lng: 47.5079 }
     }));
@@ -201,6 +257,7 @@ export function ItineraryManager({ trip }) {
       activityItems: [],
       hotel: hotelId,
       stayGroupId: '',
+      transportMode: 'car',
       locationDetails: hotelObj ? formatStopLocation(hotelObj) : (activeDay.locationDetails || ''),
       coordinates: activeDay.coordinates || hotelObj?.coordinates || { lat: -18.8792, lng: 47.5079 }
     };
@@ -229,10 +286,42 @@ export function ItineraryManager({ trip }) {
         client: trip.client?._id || trip.client,
         itinerary: itinerary.map(day => ({
           ...day,
+          transportMode: day.transportMode || 'car',
           hotel: day.hotel || undefined
         }))
       };
+
+      if (domesticFlightsTouched) {
+        const cleanedDomestic = domesticFlights
+          .map((f) => {
+            const matchedDay = f.dayNumber
+              ? itinerary.find((d) => Number(d.dayNumber) === Number(f.dayNumber))
+              : null;
+            let resolvedDate = f.date || undefined;
+            if (!resolvedDate && matchedDay?.date) {
+              const dt = parseDayKeyToLocalDate(matchedDay.date);
+              if (dt) resolvedDate = dt.toISOString();
+            }
+            return {
+              date: resolvedDate,
+              dayNumber: f.dayNumber ? Number(f.dayNumber) : undefined,
+              from: (f.from || '').trim(),
+              to: (f.to || '').trim(),
+              airline: (f.airline || '').trim(),
+              flightNumber: (f.flightNumber || '').trim(),
+              details: (f.details || '').trim()
+            };
+          })
+          .filter((f) => Boolean(f.date || f.from || f.to || f.airline || f.flightNumber || f.details));
+
+        formattedTrip.flights = {
+          ...(trip.flights || {}),
+          domestic: cleanedDomestic
+        };
+      }
+
       await dispatch(updateTrip({ id: trip._id, data: formattedTrip })).unwrap();
+      setDomesticFlightsTouched(false);
       toast.success('Itinerary saved successfully!');
     } catch (err) {
       toast.error('Failed to save itinerary: ' + err.message);
@@ -268,6 +357,11 @@ export function ItineraryManager({ trip }) {
   }, [itinerary, hotels, trip?.startDate]);
 
   const activeDayStayInfo = activeDayIndex !== null ? dayStayLookupMap.get(activeDayIndex) : null;
+  const activeTransportMode = activeDay ? resolveDayTransportMode(activeDay, domesticFlights) : 'car';
+  const activeDayFlight = useMemo(() => {
+    if (!activeDay) return null;
+    return findDomesticFlightForDay(activeDay, domesticFlights, activeDayIndex ?? 0, trip?.startDate);
+  }, [activeDay, domesticFlights, activeDayIndex, trip?.startDate]);
   const previousDayObj = activeDayIndex > 0 ? itinerary[activeDayIndex - 1] : null;
   const previousDayHotelObj = previousDayObj?.hotel
     ? resolveHotelObject(previousDayObj.hotel, hotels)
@@ -365,6 +459,12 @@ export function ItineraryManager({ trip }) {
                   const dayActs = normalizeDayActivities(day);
                   const dayKey = resolveItineraryDayKey(day, index, trip?.startDate);
                   const dayDrivers = getScheduledDriversForDay(dayKey, tripEvents, drivers);
+                  const dayMode = resolveDayTransportMode(day, domesticFlights);
+                  const modeCfg = getTransportModeConfig(dayMode);
+                  const ModeIcon = modeCfg.icon;
+                  const dayFlight = dayMode === 'flight'
+                    ? findDomesticFlightForDay(day, domesticFlights, index, trip?.startDate)
+                    : null;
                   return (
                      <div 
                        key={index} 
@@ -373,8 +473,12 @@ export function ItineraryManager({ trip }) {
                      >
                         {/* Timeline Node */}
                         <div className="mt-2 flex-shrink-0 relative z-10">
-                           <div className={`w-8 h-8 rounded-full border-[3px] flex items-center justify-center transition-all duration-300 ${isActive ? 'bg-brand-primary border-brand-primary shadow-md scale-110 text-white' : 'bg-white border-gray-300 group-hover:border-brand-primary/50 text-gray-500 group-hover:text-brand-primary'}`}>
-                              <span className="text-[10px] font-black">{day.dayNumber}</span>
+                           <div className={`w-8 h-8 rounded-full border-[3px] flex items-center justify-center transition-all duration-300 ${
+                             isActive
+                               ? (dayMode === 'flight' ? 'bg-indigo-600 border-indigo-600 shadow-md scale-110 text-white' : 'bg-brand-primary border-brand-primary shadow-md scale-110 text-white')
+                               : (dayMode === 'flight' ? 'bg-indigo-50 border-indigo-500 text-indigo-600 group-hover:bg-indigo-600 group-hover:text-white' : 'bg-white border-gray-300 group-hover:border-brand-primary/50 text-gray-500 group-hover:text-brand-primary')
+                           }`}>
+                              {dayMode === 'flight' ? <Plane size={12} /> : <span className="text-[10px] font-black">{day.dayNumber}</span>}
                            </div>
                         </div>
                         
@@ -439,8 +543,18 @@ export function ItineraryManager({ trip }) {
                              );
                            })()}
 
-                           {/* Linked Driver Schedule Pills */}
+                           {/* Transport Mode & Linked Driver Schedule Pills */}
                            <div className="mt-2 flex flex-wrap gap-1">
+                             {dayMode !== 'car' && (
+                               <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[9px] font-black max-w-full ${modeCfg.solidBadgeClass}`}>
+                                 <ModeIcon size={9} className="shrink-0" />
+                                 <span className="truncate">
+                                   {dayMode === 'flight' && dayFlight && (dayFlight.from || dayFlight.to)
+                                     ? formatDomesticRoute(dayFlight)
+                                     : modeCfg.label}
+                                 </span>
+                               </span>
+                             )}
                              {dayDrivers.length > 0 ? (
                                dayDrivers.map((match) => {
                                  const TypeIcon = match.typeConfig.icon;
@@ -459,7 +573,7 @@ export function ItineraryManager({ trip }) {
                                    </span>
                                  );
                                })
-                             ) : dayKey ? (
+                             ) : dayKey && dayMode === 'car' ? (
                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[9px] font-bold bg-gray-100 text-gray-400">
                                  <Car size={9} /> No driver
                                </span>
@@ -529,17 +643,108 @@ export function ItineraryManager({ trip }) {
                        </div>
                        
                        <div className="space-y-4 p-4 rounded-[1.25rem] bg-gray-50/50 border border-gray-100 h-full">
+                          <datalist id="itinerary-airports-list">
+                            {MADAGASCAR_AIRPORTS.map((ap) => (
+                              <option key={ap} value={ap} />
+                            ))}
+                          </datalist>
+                          <datalist id="itinerary-airlines-list">
+                            {MADAGASCAR_AIRLINES.map((al) => (
+                              <option key={al} value={al} />
+                            ))}
+                          </datalist>
+
                           <DatePicker
                             value={activeDay.date}
                             onChange={(val) => handleItineraryChange(activeDayIndex, 'date', val)}
                           />
+
+                          {/* Transport Mode Selector */}
+                          <div className="space-y-1.5">
+                            <label className={SHARED_LABEL_CLASS}>Transport Mode (Leg to Day {activeDay.dayNumber})</label>
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                              {TRANSPORT_MODES.map((mode) => {
+                                const MIcon = mode.icon;
+                                const isSelected = activeTransportMode === mode.id;
+                                return (
+                                  <button
+                                    key={mode.id}
+                                    type="button"
+                                    onClick={() => handleItineraryChange(activeDayIndex, 'transportMode', mode.id)}
+                                    className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-[11px] font-black transition-all ${
+                                      isSelected
+                                        ? mode.pillActiveClass
+                                        : 'bg-white border border-gray-200 text-gray-600 hover:border-gray-300 hover:text-gray-900'
+                                    }`}
+                                    title={mode.description}
+                                  >
+                                    <MIcon size={13} className="shrink-0" />
+                                    <span className="truncate">{mode.shortLabel}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {/* Inline Domestic Flight Details when National Flight is active */}
+                          {activeTransportMode === 'flight' && (
+                            <div className="p-3.5 rounded-2xl bg-indigo-50/80 border border-indigo-200/80 space-y-2.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-black uppercase tracking-wider text-indigo-800 flex items-center gap-1.5">
+                                  <Plane size={13} /> National Flight Details (Synced to Flights)
+                                </span>
+                                {activeDayFlight && (activeDayFlight.from || activeDayFlight.to) && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-black">
+                                    {activeDayFlight.from || '...'} <ArrowRight size={9} /> {activeDayFlight.to || '...'}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <input
+                                  list="itinerary-airports-list"
+                                  value={activeDayFlight?.from || ''}
+                                  onChange={(e) => handleDayFlightFieldChange(activeDay.dayNumber, activeDay.date, 'from', e.target.value)}
+                                  placeholder="From (e.g. Tulear TLE)"
+                                  className="w-full px-3.5 py-2 rounded-xl border border-indigo-200 bg-white text-xs font-bold text-gray-800 placeholder:text-gray-400 outline-none focus:border-indigo-500"
+                                />
+                                <input
+                                  list="itinerary-airports-list"
+                                  value={activeDayFlight?.to || ''}
+                                  onChange={(e) => handleDayFlightFieldChange(activeDay.dayNumber, activeDay.date, 'to', e.target.value)}
+                                  placeholder="To (e.g. Antananarivo TNR)"
+                                  className="w-full px-3.5 py-2 rounded-xl border border-indigo-200 bg-white text-xs font-bold text-gray-800 placeholder:text-gray-400 outline-none focus:border-indigo-500"
+                                />
+                                <input
+                                  list="itinerary-airlines-list"
+                                  value={activeDayFlight?.airline || ''}
+                                  onChange={(e) => handleDayFlightFieldChange(activeDay.dayNumber, activeDay.date, 'airline', e.target.value)}
+                                  placeholder="Airline (e.g. Tsaradia)"
+                                  className="w-full px-3.5 py-2 rounded-xl border border-indigo-200 bg-white text-xs font-bold text-gray-800 placeholder:text-gray-400 outline-none focus:border-indigo-500"
+                                />
+                                <input
+                                  value={activeDayFlight?.flightNumber || ''}
+                                  onChange={(e) => handleDayFlightFieldChange(activeDay.dayNumber, activeDay.date, 'flightNumber', e.target.value)}
+                                  placeholder="Flight N° (e.g. MD 711)"
+                                  className="w-full px-3.5 py-2 rounded-xl border border-indigo-200 bg-white text-xs font-bold text-gray-800 placeholder:text-gray-400 outline-none focus:border-indigo-500"
+                                />
+                              </div>
+
+                              <input
+                                value={activeDayFlight?.details || ''}
+                                onChange={(e) => handleDayFlightFieldChange(activeDay.dayNumber, activeDay.date, 'details', e.target.value)}
+                                placeholder="Time / Notes (e.g. 08h30 • Airport transfer)"
+                                className="w-full px-3.5 py-2 rounded-xl border border-indigo-200 bg-white text-xs font-semibold text-gray-800 placeholder:text-gray-400 outline-none focus:border-indigo-500"
+                              />
+                            </div>
+                          )}
                           
-                          <div className="space-y-1.5 mt-3">
+                          <div className="space-y-1.5 mt-2">
                             <label className={SHARED_LABEL_CLASS}>Logistics / Drop-off info</label>
                             <input 
                               value={activeDay.locationDetails} 
                               onChange={(e) => handleItineraryChange(activeDayIndex, 'locationDetails', e.target.value)} 
-                              placeholder="e.g. Drop at RN7 junction, pickup at 8 AM" 
+                              placeholder={activeTransportMode === 'flight' ? "e.g. Airport transfer at Ivato / Tulear" : "e.g. Drop at RN7 junction, pickup at 8 AM"} 
                               className={`${SHARED_INPUT_CLASS} bg-white py-2.5`}
                             />
                           </div>
@@ -692,7 +897,11 @@ export function ItineraryManager({ trip }) {
                             ) : (
                               <div className="p-3 rounded-xl bg-gray-50 border border-dashed border-gray-200 flex items-center justify-between gap-2">
                                 <span className="text-xs font-semibold text-gray-500">
-                                  No driver scheduled for Day {activeDay.dayNumber}
+                                  {activeTransportMode === 'flight'
+                                    ? `Flight day — assign an airport Transfer driver if needed`
+                                    : activeTransportMode === 'none'
+                                      ? `On-site / leisure day — no road driver required`
+                                      : `No driver scheduled for Day ${activeDay.dayNumber}`}
                                 </span>
                                 <button
                                   type="button"

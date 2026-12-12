@@ -89,6 +89,34 @@ const sanitizeTripData = (data) => {
       flights.departure = { ...flights.departure };
       if (!flights.departure.date) delete flights.departure.date;
     }
+    if (Array.isArray(flights.domestic)) {
+      flights.domestic = flights.domestic
+        .map((entry) => {
+          if (!entry || typeof entry !== 'object') return null;
+          const cleaned = {
+            from: typeof entry.from === 'string' ? entry.from.trim() : '',
+            to: typeof entry.to === 'string' ? entry.to.trim() : '',
+            airline: typeof entry.airline === 'string' ? entry.airline.trim() : '',
+            flightNumber: typeof entry.flightNumber === 'string' ? entry.flightNumber.trim() : '',
+            details: typeof entry.details === 'string' ? entry.details.trim() : ''
+          };
+          if (entry.date) {
+            const parsedDate = new Date(entry.date);
+            if (!isNaN(parsedDate.getTime())) {
+              cleaned.date = parsedDate;
+            }
+          }
+          if (entry.dayNumber !== undefined && entry.dayNumber !== null && entry.dayNumber !== '' && !isNaN(Number(entry.dayNumber))) {
+            const dn = Math.max(1, Math.round(Number(entry.dayNumber)));
+            cleaned.dayNumber = dn;
+          }
+          const hasAnyField = Boolean(
+            cleaned.date || cleaned.from || cleaned.to || cleaned.airline || cleaned.flightNumber || cleaned.details
+          );
+          return hasAnyField ? cleaned : null;
+        })
+        .filter(Boolean);
+    }
     sanitized.flights = flights;
   }
   if (sanitized.mealPlan !== undefined) {
@@ -139,6 +167,7 @@ const sanitizeTripData = (data) => {
 };
 
 const VALID_TIME_SLOTS = new Set(['', 'Morning', 'Afternoon', 'Evening', 'Full Day']);
+const VALID_TRANSPORT_MODES = new Set(['car', 'flight', 'boat', 'none']);
 
 const sanitizeActivityItems = (items) => {
   if (!Array.isArray(items)) return undefined;
@@ -179,6 +208,7 @@ const sanitizeItinerary = (itinerary) => {
     } else {
       delete copy.stayGroupId;
     }
+    copy.transportMode = VALID_TRANSPORT_MODES.has(copy.transportMode) ? copy.transportMode : 'car';
 
     if (Array.isArray(copy.activityItems)) {
       const cleanedItems = sanitizeActivityItems(copy.activityItems) || [];

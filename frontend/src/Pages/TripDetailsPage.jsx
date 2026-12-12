@@ -10,7 +10,7 @@ import { Card } from '../Components/Card';
 import { Button } from '../Components/Button';
 import { 
   ArrowLeft, Download, FileText, FileCheck, Bed, Map, Briefcase, Table, Edit2, 
-  Calendar, Users, MapPin, Car, Globe, CheckCircle2, XCircle, Share2, Maximize2, 
+  Calendar, Users, MapPin, Car, Plane, Ship, Globe, CheckCircle2, XCircle, Share2, Maximize2, 
   X, CalendarCheck, Check, Sparkles, Compass, Euro, Heart, Camera, Mountain, 
   Palmtree, Clock, ArrowRight, Edit3 
 } from 'lucide-react';
@@ -37,6 +37,13 @@ import 'react-day-picker/style.css';
 import { resolveStoredHotelPhotoUrl } from '../utils/hotelPhoto';
 import { normalizeDayActivities, getCategoryConfig, getTimeSlotConfig } from '../utils/activityHelpers';
 import { resolveItineraryDayKey, getScheduledDriversForDay } from '../utils/driverHelpers';
+import {
+  resolveDayTransportMode,
+  getTransportModeConfig,
+  buildMapRouteSegments,
+  buildCurvedFlightPath,
+  getFlightPathMidpoint,
+} from '../utils/flightHelpers';
 import { buildTripDocumentsData } from '../utils/tripDocuments';
 import { downloadClientTripPdf, normalizeShareSettings } from '../utils/clientTripPdf';
 
@@ -158,6 +165,8 @@ export function TripDetailsPage() {
   const isAutoScrolling = useRef(false);
   const [activeStoryDay, setActiveStoryDay] = useState(0);
   const [directionsResponses, setDirectionsResponses] = useState([]);
+  const [flightSegments, setFlightSegments] = useState([]);
+  const [boatSegments, setBoatSegments] = useState([]);
   const [failedSegments, setFailedSegments] = useState([]);
   const [locationData, setLocationData] = useState({});
 
@@ -175,18 +184,24 @@ export function TripDetailsPage() {
   // Serialization signature of itinerary items to track coords or changes in real-time
   const itinerarySignature = useMemo(() => {
     if (!trip?.itinerary || !Array.isArray(trip.itinerary)) return '';
-    return JSON.stringify(
-      trip.itinerary.map((item, idx) => ({
+    return JSON.stringify({
+      days: trip.itinerary.map((item, idx) => ({
         id: item._id || idx,
         day: item.dayNumber,
         lat: item.coordinates?.lat,
         lng: item.coordinates?.lng,
+        mode: item.transportMode || 'car',
         loc: item.locationDetails,
         act: item.activities,
         actItems: item.activityItems
+      })),
+      domestic: (trip?.flights?.domestic || []).map((f) => ({
+        dayNumber: f?.dayNumber,
+        from: f?.from,
+        to: f?.to
       }))
-    );
-  }, [trip?.itinerary]);
+    });
+  }, [trip?.itinerary, trip?.flights?.domestic]);
 
   useEffect(() => {
     if (!isLoaded || !trip || !trip.itinerary) return;
@@ -195,30 +210,33 @@ export function TripDetailsPage() {
     
     // Immediately clear old paths so they don't show up on a new trip
     setDirectionsResponses([]);
+    setFlightSegments([]);
+    setBoatSegments([]);
     setFailedSegments([]);
-    
-    const validPoints = trip.itinerary
-      .filter(day => day?.coordinates && !isNaN(Number(day.coordinates.lat)) && !isNaN(Number(day.coordinates.lng)))
-      .map(day => ({
-        lat: Number(day.coordinates.lat),
-        lng: Number(day.coordinates.lng)
-      }))
-      .filter((pt, idx, arr) => {
-        if (idx === 0) return true;
-        const prev = arr[idx - 1];
-        return Math.abs(pt.lat - prev.lat) > 0.0001 || Math.abs(pt.lng - prev.lng) > 0.0001;
-      });
 
-    if (validPoints.length < 2) return;
+    const domesticFlights = Array.isArray(trip?.flights?.domestic) ? trip.flights.domestic : [];
+    const routeSegments = buildMapRouteSegments(trip.itinerary, domesticFlights);
+
+    if (routeSegments.length === 0) return;
 
     const directionsService = new window.google.maps.DirectionsService();
 
-    const routeSegment = async (origin, destination, retryCount = 0) => {
+    const routeSegment = async (seg, retryCount = 0) => {
+      const { origin, destination, mode, label } = seg;
+      if (mode === 'flight') {
+        const path = buildCurvedFlightPath(origin, destination, 36, 0.24);
+        return { kind: 'flight', path, midpoint: getFlightPathMidpoint(path), label };
+      }
+      if (mode === 'boat') {
+        const path = buildCurvedFlightPath(origin, destination, 24, 0.12);
+        return { kind: 'boat', path, midpoint: getFlightPathMidpoint(path), label };
+      }
+
       // Primary Engine: Google Maps (prefers National Roads / Highways)
       try {
         const googleResult = await new Promise((resolve) => {
           directionsService.route(
-            { origin, destination, travelMode: window.google.maps.TravelMode.DRIVING },
+            { origin: { lat: origin.lat, lng: origin.lng }, destination: { lat: destination.lat, lng: destination.lng }, travelMode: window.google.maps.TravelMode.DRIVING },
             (result, status) => resolve({ result, status })
           );
         });
@@ -228,12 +246,12 @@ export function TripDetailsPage() {
             lat: typeof p.lat === 'function' ? p.lat() : p.lat,
             lng: typeof p.lng === 'function' ? p.lng() : p.lng
           }));
-          return { success: true, path };
+          return { kind: 'car', success: true, path };
         } 
         
         if (googleResult.status === window.google.maps.DirectionsStatus.OVER_QUERY_LIMIT && retryCount < 3) {
           await new Promise(r => setTimeout(r, 1500));
-          return routeSegment(origin, destination, retryCount + 1);
+          return routeSegment(seg, retryCount + 1);
         }
       } catch (err) {
         console.warn("Google Maps routing failed:", err);
@@ -246,29 +264,30 @@ export function TripDetailsPage() {
         
         if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
           const coords = data.routes[0].geometry.coordinates.map(c => ({ lat: c[1], lng: c[0] }));
-          return { success: true, path: coords };
+          return { kind: 'car', success: true, path: coords };
         }
       } catch (err) {
         console.warn("OSRM routing failed:", err);
       }
 
       // Complete failure, will draw straight line
-      return { success: false, origin, destination };
+      return { kind: 'car', success: false, origin, destination };
     };
 
     const fetchAllSegments = async () => {
-      const promises = [];
-      for (let i = 0; i < validPoints.length - 1; i++) {
-        promises.push(routeSegment(validPoints[i], validPoints[i + 1]));
-      }
-      
-      const results = await Promise.all(promises);
+      const results = await Promise.all(routeSegments.map((seg) => routeSegment(seg)));
       
       const successfulResponses = [];
+      const nextFlightSegments = [];
+      const nextBoatSegments = [];
       const failedPolylineSegments = [];
       
       results.forEach(res => {
-        if (res.success) {
+        if (res.kind === 'flight') {
+          nextFlightSegments.push(res);
+        } else if (res.kind === 'boat') {
+          nextBoatSegments.push(res);
+        } else if (res.success) {
           successfulResponses.push(res.path);
         } else {
           failedPolylineSegments.push([res.origin, res.destination]);
@@ -278,6 +297,8 @@ export function TripDetailsPage() {
       if (ignore) return;
       
       setDirectionsResponses(successfulResponses);
+      setFlightSegments(nextFlightSegments);
+      setBoatSegments(nextBoatSegments);
       setFailedSegments(failedPolylineSegments);
     };
 
@@ -326,23 +347,26 @@ export function TripDetailsPage() {
       });
     }
 
-    // 3. Extend failed straight-line segments
-    if (Array.isArray(failedSegments)) {
-      failedSegments.forEach((segment) => {
-        if (Array.isArray(segment)) {
-          segment.forEach((pt) => {
-            if (pt) {
-              const lat = Number(pt.lat);
-              const lng = Number(pt.lng);
-              if (!isNaN(lat) && !isNaN(lng) && isFinite(lat) && isFinite(lng)) {
-                bounds.extend({ lat, lng });
-                hasPoints = true;
-              }
+    // 3. Extend flight, boat & failed segments
+    const extraPaths = [
+      ...(Array.isArray(flightSegments) ? flightSegments.map((s) => s.path) : []),
+      ...(Array.isArray(boatSegments) ? boatSegments.map((s) => s.path) : []),
+      ...(Array.isArray(failedSegments) ? failedSegments : []),
+    ];
+    extraPaths.forEach((segment) => {
+      if (Array.isArray(segment)) {
+        segment.forEach((pt) => {
+          if (pt) {
+            const lat = Number(pt.lat);
+            const lng = Number(pt.lng);
+            if (!isNaN(lat) && !isNaN(lng) && isFinite(lat) && isFinite(lng)) {
+              bounds.extend({ lat, lng });
+              hasPoints = true;
             }
-          });
-        }
-      });
-    }
+          }
+        });
+      }
+    });
 
     if (hasPoints) {
       try {
@@ -359,7 +383,7 @@ export function TripDetailsPage() {
         console.warn("Failed to fit overview bounds:", err);
       }
     }
-  }, [trip?.itinerary, directionsResponses, failedSegments]);
+  }, [trip?.itinerary, directionsResponses, flightSegments, boatSegments, failedSegments]);
 
   // Keep non-fullscreen overview map always fitted to all trip coords and route tracks
   useEffect(() => {
@@ -728,18 +752,22 @@ export function TripDetailsPage() {
     formattedVoucherDoc
   } = tripDocuments || {};
 
-  // Calculate how many itinerary days have at least one scheduled driver covering them
+  // Calculate driver coverage and domestic flight count across itinerary days
+  const tripDomesticFlights = Array.isArray(trip.flights?.domestic) ? trip.flights.domestic : [];
   const itineraryDriverCoverage = (trip.itinerary || []).reduce(
     (acc, item, idx) => {
+      const mode = resolveDayTransportMode(item, tripDomesticFlights);
       const dayKey = resolveItineraryDayKey(item, idx, trip.startDate);
       const matches = getScheduledDriversForDay(dayKey, tripEvents, drivers);
       return {
         total: acc.total + 1,
-        covered: acc.covered + (matches.length > 0 ? 1 : 0)
+        covered: acc.covered + (matches.length > 0 ? 1 : 0),
+        flightDays: acc.flightDays + (mode === 'flight' ? 1 : 0),
       };
     },
-    { total: 0, covered: 0 }
+    { total: 0, covered: 0, flightDays: 0 }
   );
+  const domesticFlightBadgeCount = Math.max(tripDomesticFlights.length, itineraryDriverCoverage.flightDays);
 
   const statusInfo = STATUS_CONFIG[trip.status] || STATUS_CONFIG.Inquiry;
   const GuestIcon = getGuestTypeIcon(trip.guestType);
@@ -997,6 +1025,11 @@ export function TripDetailsPage() {
                         <Car size={10} /> {itineraryDriverCoverage.covered}/{itineraryDriverCoverage.total} days covered
                       </span>
                     )}
+                    {domesticFlightBadgeCount > 0 && (
+                      <span className="ml-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black bg-indigo-600 text-white">
+                        <Plane size={10} /> {domesticFlightBadgeCount} national {domesticFlightBadgeCount === 1 ? 'flight' : 'flights'}
+                      </span>
+                    )}
                   </p>
                 </div>
               </div>
@@ -1068,6 +1101,58 @@ export function TripDetailsPage() {
                           key={`inline-osrm-${idx}-${path.length}`}
                           path={path} 
                           options={{ strokeColor: '#811303', strokeOpacity: 0.8, strokeWeight: 4, geodesic: true }} 
+                        />
+                      ))}
+                      {flightSegments.map((seg, idx) => (
+                        <React.Fragment key={`inline-flight-${idx}`}>
+                          <PolylineF
+                            path={seg.path}
+                            options={{
+                              strokeColor: '#ffffff',
+                              strokeOpacity: 0.7,
+                              strokeWeight: 6,
+                              zIndex: 4,
+                            }}
+                          />
+                          <PolylineF
+                            path={seg.path}
+                            options={{
+                              strokeColor: '#4f46e5',
+                              strokeOpacity: 0,
+                              strokeWeight: 3.5,
+                              zIndex: 5,
+                              icons: [{
+                                icon: { path: 'M 0,-1 0,1', strokeOpacity: 1, strokeColor: '#4f46e5', scale: 3.5 },
+                                offset: '0',
+                                repeat: '14px'
+                              }]
+                            }}
+                          />
+                          {seg.midpoint?.position && (
+                            <OverlayViewF position={seg.midpoint.position} mapPaneName={OverlayView.OVERLAY_MOUSE_TARGET}>
+                              <div className="transform -translate-x-1/2 -translate-y-1/2 flex items-center gap-1 pointer-events-none">
+                                <div className="w-6 h-6 rounded-full bg-indigo-600 text-white border-2 border-white shadow-md flex items-center justify-center">
+                                  <Plane size={11} style={{ transform: `rotate(${(seg.midpoint.bearingDeg || 0) - 45}deg)` }} />
+                                </div>
+                              </div>
+                            </OverlayViewF>
+                          )}
+                        </React.Fragment>
+                      ))}
+                      {boatSegments.map((seg, idx) => (
+                        <PolylineF
+                          key={`inline-boat-${idx}`}
+                          path={seg.path}
+                          options={{
+                            strokeColor: '#0284c7',
+                            strokeOpacity: 0,
+                            strokeWeight: 3,
+                            icons: [{
+                              icon: { path: 'M 0,-1 0,1', strokeOpacity: 0.9, strokeColor: '#0284c7', scale: 2.5 },
+                              offset: '0',
+                              repeat: '10px'
+                            }]
+                          }}
                         />
                       ))}
                       {failedSegments.map((segment, idx) => (
@@ -1187,6 +1272,57 @@ export function TripDetailsPage() {
                           options={{ strokeColor: '#811303', strokeOpacity: 0.8, strokeWeight: 4, geodesic: true }} 
                         />
                       ))}
+                      {flightSegments.map((seg, idx) => (
+                        <React.Fragment key={`full-flight-${idx}`}>
+                          <PolylineF
+                            path={seg.path}
+                            options={{
+                              strokeColor: '#ffffff',
+                              strokeOpacity: 0.75,
+                              strokeWeight: 6.5,
+                              zIndex: 4,
+                            }}
+                          />
+                          <PolylineF
+                            path={seg.path}
+                            options={{
+                              strokeColor: '#4f46e5',
+                              strokeOpacity: 0,
+                              strokeWeight: 4,
+                              zIndex: 5,
+                              icons: [{
+                                icon: { path: 'M 0,-1 0,1', strokeOpacity: 1, strokeColor: '#4f46e5', scale: 3.8 },
+                                offset: '0',
+                                repeat: '16px'
+                              }]
+                            }}
+                          />
+                          {seg.midpoint?.position && (
+                            <OverlayViewF position={seg.midpoint.position} mapPaneName={OverlayView.OVERLAY_MOUSE_TARGET}>
+                              <div className="transform -translate-x-1/2 -translate-y-1/2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-600 text-white border-2 border-white shadow-xl pointer-events-none whitespace-nowrap">
+                                <Plane size={12} style={{ transform: `rotate(${(seg.midpoint.bearingDeg || 0) - 45}deg)` }} />
+                                {seg.label && <span className="text-[10px] font-black tracking-wide">{seg.label}</span>}
+                              </div>
+                            </OverlayViewF>
+                          )}
+                        </React.Fragment>
+                      ))}
+                      {boatSegments.map((seg, idx) => (
+                        <PolylineF
+                          key={`full-boat-${idx}`}
+                          path={seg.path}
+                          options={{
+                            strokeColor: '#0284c7',
+                            strokeOpacity: 0,
+                            strokeWeight: 3,
+                            icons: [{
+                              icon: { path: 'M 0,-1 0,1', strokeOpacity: 0.9, strokeColor: '#0284c7', scale: 3 },
+                              offset: '0',
+                              repeat: '12px'
+                            }]
+                          }}
+                        />
+                      ))}
                       {failedSegments.map((segment, idx) => (
                         <PolylineF 
                           key={`full-poly-${idx}`}
@@ -1300,6 +1436,17 @@ export function TripDetailsPage() {
                                     )}
 
                                     <div className="flex flex-wrap gap-1.5 mt-2">
+                                      {(() => {
+                                        const mode = resolveDayTransportMode(item, tripDomesticFlights);
+                                        if (mode === 'car') return null;
+                                        const cfg = getTransportModeConfig(mode);
+                                        const MIcon = cfg.icon;
+                                        return (
+                                          <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-black shadow-xs ${cfg.solidBadgeClass}`}>
+                                            <MIcon size={11} /> {cfg.label}
+                                          </span>
+                                        );
+                                      })()}
                                       {item.hotel?.name && (
                                         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-stone-100 text-slate-700 text-[10px] font-bold border border-stone-200 shadow-xs">
                                           <Bed size={12} /> <span className="line-clamp-1">{item.hotel.name}</span>
@@ -1406,6 +1553,17 @@ export function TripDetailsPage() {
                             })()}
                             
                             <div className="flex flex-wrap gap-2">
+                              {(() => {
+                                const mode = resolveDayTransportMode(item, tripDomesticFlights);
+                                if (mode === 'car') return null;
+                                const cfg = getTransportModeConfig(mode);
+                                const MIcon = cfg.icon;
+                                return (
+                                  <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-black ${cfg.solidBadgeClass}`}>
+                                    <MIcon size={12} /> {cfg.label}
+                                  </span>
+                                );
+                              })()}
                               {item.hotel?.name && (
                                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-stone-100/90 dark:bg-slate-800/90 text-slate-700 dark:text-slate-300 text-xs font-bold border border-stone-200/60 dark:border-slate-700/60">
                                   <Bed size={13} /> <span className="line-clamp-1">{item.hotel.name}</span>

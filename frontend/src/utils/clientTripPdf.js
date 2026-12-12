@@ -6,6 +6,7 @@ import {
   parseDayKeyToLocalDate,
 } from './driverHelpers';
 import { resolveTripMealPlan } from './tripLogisticsHelpers';
+import { resolveDayTransportMode, buildUnifiedTripFlights, buildMapRouteSegments } from './flightHelpers';
 import { resolveStoredHotelPhotoUrl } from './hotelPhoto';
 import { resolveRealItineraryDayPhotos } from './placePhotoResolver';
 
@@ -119,6 +120,9 @@ export const PDF_I18N = {
     flightDetails: 'Details',
     arrivalLabel: 'Ankunft',
     departureLabel: 'Rückflug',
+    domesticFlightLabel: 'Inlandsflug',
+    roadLegend: 'Fahrstrecke',
+    flightLegend: 'Inlandsflug',
     eyebrowDetails: '04  —  LEISTUNGEN',
     detailsSectionTitle: 'Leistungen im Überblick',
     includedTitle: 'Im Grundpreis inbegriffen',
@@ -190,6 +194,9 @@ export const PDF_I18N = {
     flightDetails: 'Details',
     arrivalLabel: 'Arrival',
     departureLabel: 'Departure',
+    domesticFlightLabel: 'Domestic Flight',
+    roadLegend: 'Road Route',
+    flightLegend: 'National Flight',
     eyebrowDetails: '04  —  PROVISIONS',
     detailsSectionTitle: 'What Is Included',
     includedTitle: 'Included in Your Journey',
@@ -261,6 +268,9 @@ export const PDF_I18N = {
     flightDetails: 'Détails',
     arrivalLabel: 'Arrivée',
     departureLabel: 'Départ / Retour',
+    domesticFlightLabel: 'Vol intérieur',
+    roadLegend: 'Trajet voiture',
+    flightLegend: 'Vol intérieur',
     eyebrowDetails: '04  —  PRESTATIONS',
     detailsSectionTitle: 'Prestations du séjour',
     includedTitle: 'Inclus dans votre voyage',
@@ -762,7 +772,7 @@ const MADAGASCAR_COASTLINE = [
 /**
  * Minimalist museum-grade Madagascar cartographic map (warm alabaster island on pale stone ocean).
  */
-function renderMadagascarRouteMapAsset(itineraryRows = []) {
+function renderMadagascarRouteMapAsset(itineraryRows = [], domesticFlights = []) {
   if (!hasDomCanvas()) return null;
 
   const rawPoints = itineraryRows
@@ -777,6 +787,7 @@ function renderMadagascarRouteMapAsset(itineraryRows = []) {
       dayNumber: r.dayNumber,
       lat: Number(r.coordinates.lat),
       lng: Number(r.coordinates.lng),
+      transportMode: r.transportMode || 'car',
       label: r.hotelCity || r.stopLabel || r.hotelName || `${r.dayNumber}`,
     }));
 
@@ -787,6 +798,7 @@ function renderMadagascarRouteMapAsset(itineraryRows = []) {
     const prev = groupedStops[groupedStops.length - 1];
     if (prev && Math.abs(prev.lat - pt.lat) < 0.01 && Math.abs(prev.lng - pt.lng) < 0.01) {
       prev.endDay = pt.dayNumber;
+      prev.lastMode = pt.transportMode || 'car';
       if (!prev.label && pt.label) prev.label = pt.label;
     } else {
       groupedStops.push({
@@ -794,6 +806,8 @@ function renderMadagascarRouteMapAsset(itineraryRows = []) {
         endDay: pt.dayNumber,
         lat: pt.lat,
         lng: pt.lng,
+        firstMode: pt.transportMode || 'car',
+        lastMode: pt.transportMode || 'car',
         label: pt.label,
       });
     }
@@ -888,20 +902,117 @@ function renderMadagascarRouteMapAsset(itineraryRows = []) {
       badge: s.startDay === s.endDay ? `${s.startDay}` : `${s.startDay}-${s.endDay}`,
     }));
 
-    // Fine editorial crimson route line
-    if (projectedStops.length >= 2) {
-      ctx.beginPath();
-      projectedStops.forEach((p, idx) => {
-        if (idx === 0) ctx.moveTo(p.x, p.y);
-        else ctx.lineTo(p.x, p.y);
-      });
-      ctx.strokeStyle = '#811303';
-      ctx.lineWidth = 3.2;
-      ctx.setLineDash([8, 6]);
+    // Route segments: crimson for road legs, curved indigo dashed arc for national flights, sky dotted for boat
+    const mapSegments = buildMapRouteSegments(
+      itineraryRows.map((r) => ({
+        dayNumber: r.dayNumber,
+        coordinates: r.coordinates,
+        transportMode: r.transportMode,
+        activities: r.activityText,
+        activityItems: r.activityItems,
+      })),
+      domesticFlights
+    );
+
+    let hasFlightLeg = false;
+    if (mapSegments.length > 0) {
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
+      mapSegments.forEach((seg) => {
+        const p1 = project(seg.origin.lat, seg.origin.lng);
+        const p2 = project(seg.destination.lat, seg.destination.lng);
+
+        if (seg.mode === 'flight') {
+          hasFlightLeg = true;
+          const midX = (p1.x + p2.x) / 2;
+          const midY = (p1.y + p2.y) / 2;
+          const dx = p2.x - p1.x;
+          const dy = p2.y - p1.y;
+          // Curve cleanly to the west side (left in canvas space) for north-south legs
+          const sign = dy <= 0 ? -1 : 1;
+          const ctrlX = midX + sign * Math.abs(dy) * 0.28;
+          const ctrlY = midY - Math.abs(dx) * 0.14;
+
+          ctx.beginPath();
+          ctx.moveTo(p1.x, p1.y);
+          ctx.quadraticCurveTo(ctrlX, ctrlY, p2.x, p2.y);
+          ctx.strokeStyle = '#4338CA';
+          ctx.lineWidth = 3.2;
+          ctx.setLineDash([7, 7]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          const apexX = 0.25 * p1.x + 0.5 * ctrlX + 0.25 * p2.x;
+          const apexY = 0.25 * p1.y + 0.5 * ctrlY + 0.25 * p2.y;
+          ctx.beginPath();
+          ctx.arc(apexX, apexY, 10, 0, Math.PI * 2);
+          ctx.fillStyle = '#4338CA';
+          ctx.fill();
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = '700 8.5px Helvetica, Arial, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('AIR', apexX, apexY + 0.5);
+        } else if (seg.mode === 'boat') {
+          ctx.beginPath();
+          ctx.moveTo(p1.x, p1.y);
+          ctx.lineTo(p2.x, p2.y);
+          ctx.strokeStyle = '#0284C7';
+          ctx.lineWidth = 2.8;
+          ctx.setLineDash([4, 6]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(p1.x, p1.y);
+          ctx.lineTo(p2.x, p2.y);
+          ctx.strokeStyle = '#811303';
+          ctx.lineWidth = 3.2;
+          ctx.setLineDash([8, 6]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      });
+    }
+
+    if (hasFlightLeg) {
+      // Compact cartographic legend at bottom-left
+      const lx = 26;
+      const ly = H - 56;
+      ctx.fillStyle = 'rgba(252, 250, 247, 0.92)';
+      ctx.fillRect(lx, ly, 168, 38);
+      ctx.strokeStyle = '#D6CFC4';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(lx, ly, 168, 38);
+
+      ctx.strokeStyle = '#811303';
+      ctx.lineWidth = 2.6;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(lx + 10, ly + 13);
+      ctx.lineTo(lx + 38, ly + 13);
       ctx.stroke();
       ctx.setLineDash([]);
+      ctx.fillStyle = '#3F3F46';
+      ctx.font = '700 11px Helvetica, Arial, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('Road / 4x4', lx + 46, ly + 13);
+
+      ctx.strokeStyle = '#4338CA';
+      ctx.lineWidth = 2.6;
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      ctx.moveTo(lx + 10, ly + 27);
+      ctx.lineTo(lx + 38, ly + 27);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#3730A3';
+      ctx.fillText('National Flight', lx + 46, ly + 27);
     }
 
     // Minimalist non-overlapping labels
@@ -1053,6 +1164,8 @@ function prepareTripPdfModel({ trip, options = {} }) {
   };
   const dateRangeText = formatRange();
 
+  const domesticFlights = Array.isArray(trip?.flights?.domestic) ? trip.flights.domestic : [];
+
   const itineraryRows = (trip?.itinerary || []).map((day, idx) => {
     const dayNumber = day?.dayNumber || idx + 1;
     const dayKey = resolveItineraryDayKey(day, idx, trip?.startDate);
@@ -1060,6 +1173,7 @@ function prepareTripPdfModel({ trip, options = {} }) {
     const hotelName = day?.hotel?.name || '';
     const hotelCity = day?.hotel?.city || day?.hotel?.location || '';
     const photoUrl = resolveStoredHotelPhotoUrl(day?.hotel) || '';
+    const transportMode = resolveDayTransportMode(day, domesticFlights);
 
     return {
       dayNumber,
@@ -1072,6 +1186,7 @@ function prepareTripPdfModel({ trip, options = {} }) {
       hotelName,
       hotelCity,
       hotelPhotoUrl: photoUrl,
+      transportMode,
       coordinates: day?.coordinates || day?.hotel?.coordinates || null,
       stopLabel: extractStopLabel(day, activityItems),
     };
@@ -1086,23 +1201,18 @@ function prepareTripPdfModel({ trip, options = {} }) {
     }
   }
 
-  const flights = [];
-  if (trip?.flights?.arrival && (trip.flights.arrival.date || trip.flights.arrival.flightNumber || trip.flights.arrival.details)) {
-    flights.push({
-      date: trip.flights.arrival.date ? formatDateLocale(trip.flights.arrival.date, t.locale, 'numeric') : '—',
-      route: t.arrivalLabel,
-      flightNo: trip.flights.arrival.flightNumber || '—',
-      details: trip.flights.arrival.details || '—',
-    });
-  }
-  if (trip?.flights?.departure && (trip.flights.departure.date || trip.flights.departure.flightNumber || trip.flights.departure.details)) {
-    flights.push({
-      date: trip.flights.departure.date ? formatDateLocale(trip.flights.departure.date, t.locale, 'numeric') : '—',
-      route: t.departureLabel,
-      flightNo: trip.flights.departure.flightNumber || '—',
-      details: trip.flights.departure.details || '—',
-    });
-  }
+  const flights = buildUnifiedTripFlights(trip, {
+    arrivalLabel: t.arrivalLabel,
+    departureLabel: t.departureLabel,
+    domesticFallbackLabel: t.domesticFlightLabel,
+    formatDate: (d) => formatDateLocale(d, t.locale, 'numeric'),
+  }).map((fl) => ({
+    date: fl.date,
+    route: fl.isDomestic ? `${fl.route} (${t.domesticFlightLabel})` : fl.route,
+    flightNo: fl.flightNo,
+    details: fl.details,
+    isDomestic: fl.isDomestic,
+  }));
 
   return {
     settings,
@@ -1616,7 +1726,7 @@ async function renderBrochureTemplate(doc, model, assets, shareUrl) {
 
       // Editorial Copy Column
       let ty = y + 3.2;
-      const dayEyebrow = `${t.dayPrefix.toUpperCase()} ${String(row.dayNumber).padStart(2, '0')}  /  ${row.datePretty.toUpperCase()}`;
+      const dayEyebrow = `${t.dayPrefix.toUpperCase()} ${String(row.dayNumber).padStart(2, '0')}  /  ${row.datePretty.toUpperCase()}${row.transportMode === 'flight' ? `  •  ${t.domesticFlightLabel.toUpperCase()}` : ''}`;
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(6.4);
       doc.setTextColor(...COLORS.primary);
@@ -1709,7 +1819,13 @@ async function renderBrochureTemplate(doc, model, assets, shareUrl) {
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(6.8);
       doc.setTextColor(...COLORS.muted);
-      drawTrackedText(doc, row.datePretty.toUpperCase(), textX, ty, 0.9);
+      drawTrackedText(
+        doc,
+        `${row.datePretty.toUpperCase()}${row.transportMode === 'flight' ? `  •  ${t.domesticFlightLabel.toUpperCase()}` : ''}`,
+        textX,
+        ty,
+        0.9
+      );
       ty += 6;
 
       doc.setFont('times', 'normal');
@@ -1800,10 +1916,17 @@ async function renderBrochureTemplate(doc, model, assets, shareUrl) {
     y += 7.5;
 
     model.flights.forEach((flight) => {
+      doc.setFont('times', 'bold');
+      doc.setFontSize(9.2);
+      const routeLines = doc.splitTextToSize(sanitizePdfText(flight.route), colW[1] - 4);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.4);
+      const noLines = doc.splitTextToSize(sanitizePdfText(flight.flightNo), colW[2] - 4);
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8.4);
       const detLines = doc.splitTextToSize(sanitizePdfText(flight.details), colW[3] - 3);
-      const rowH = Math.max(8, detLines.length * 4.2 + 3.5);
+      const maxLines = Math.max(routeLines.length, noLines.length, detLines.length, 1);
+      const rowH = Math.max(8, maxLines * 4.2 + 3.5);
       y = ensureSpace(y, rowH + 2);
 
       let rx = margin;
@@ -1814,15 +1937,15 @@ async function renderBrochureTemplate(doc, model, assets, shareUrl) {
       rx += colW[0];
 
       doc.setFont('times', 'bold');
-      doc.setFontSize(9.5);
-      doc.setTextColor(...COLORS.ink);
-      doc.text(sanitizePdfText(flight.route), rx, y);
+      doc.setFontSize(9.2);
+      doc.setTextColor(...(flight.isDomestic ? [55, 48, 163] : COLORS.ink));
+      doc.text(routeLines, rx, y);
       rx += colW[1];
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.4);
       doc.setTextColor(...COLORS.primary);
-      doc.text(sanitizePdfText(flight.flightNo), rx, y);
+      doc.text(noLines, rx, y);
       rx += colW[2];
 
       doc.setFont('helvetica', 'normal');
@@ -2256,6 +2379,9 @@ async function renderClassicTemplate(doc, model, assets, shareUrl) {
       }))
       .filter((act) => Boolean(act.cleanTitle));
 
+    if (row.transportMode === 'flight') {
+      actLines.push(`[${t.domesticFlightLabel}]`);
+    }
     if (cleanItems.length > 0) {
       cleanItems.forEach((act) => {
         const slot = act.timeSlot ? `[${t.timeSlots[act.timeSlot] || act.timeSlot}] ` : '';
@@ -2369,10 +2495,16 @@ async function renderClassicTemplate(doc, model, assets, shareUrl) {
     y += 7.8;
 
     model.flights.forEach((fl, idx) => {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      const routeLines = doc.splitTextToSize(sanitizePdfText(fl.route), fCols[1] - 6);
+      const noLines = doc.splitTextToSize(sanitizePdfText(fl.flightNo), fCols[2] - 6);
+      doc.setFont('helvetica', 'normal');
       const detLines = doc.splitTextToSize(sanitizePdfText(fl.details), fCols[3] - 6);
-      const rH = Math.max(8, detLines.length * 4 + 4);
+      const maxLines = Math.max(routeLines.length, noLines.length, detLines.length, 1);
+      const rH = Math.max(8, maxLines * 4 + 4);
       y = ensureSpace(y, rH + 2);
-      doc.setFillColor(...(idx % 2 === 0 ? COLORS.white : COLORS.cream));
+      doc.setFillColor(...(fl.isDomestic ? [238, 242, 255] : (idx % 2 === 0 ? COLORS.white : COLORS.cream)));
       doc.rect(margin, y, contentW, rH, 'F');
       doc.setDrawColor(...COLORS.hairline);
       doc.line(margin, y + rH, margin + contentW, y + rH);
@@ -2383,11 +2515,11 @@ async function renderClassicTemplate(doc, model, assets, shareUrl) {
       doc.setTextColor(...COLORS.text);
       doc.text(sanitizePdfText(fl.date), rx + 3, y + 5.2);
       rx += fCols[0];
-      doc.setTextColor(...COLORS.ink);
-      doc.text(sanitizePdfText(fl.route), rx + 3, y + 5.2);
+      doc.setTextColor(...(fl.isDomestic ? [55, 48, 163] : COLORS.ink));
+      doc.text(routeLines, rx + 3, y + 5.2);
       rx += fCols[1];
       doc.setTextColor(...COLORS.primary);
-      doc.text(sanitizePdfText(fl.flightNo), rx + 3, y + 5.2);
+      doc.text(noLines, rx + 3, y + 5.2);
       rx += fCols[2];
       doc.setFont('helvetica', 'normal');
       doc.setTextColor(...COLORS.text);
@@ -2564,7 +2696,7 @@ export async function generateClientTripPdf({
   }
 
   const routeMapAsset = isBrochure && settings.includeMap
-    ? renderMadagascarRouteMapAsset(model.itineraryRows)
+    ? renderMadagascarRouteMapAsset(model.itineraryRows, trip?.flights?.domestic || [])
     : null;
 
   const doc = new jsPDF({

@@ -7,6 +7,16 @@ const driverLogisticsEntrySchema = new mongoose.Schema({
   hotels: { type: String, trim: true, default: '' }    // Driver accommodation / hotel budget
 }, { _id: false });
 
+const domesticFlightSchema = new mongoose.Schema({
+  date: { type: Date },
+  dayNumber: { type: Number },
+  from: { type: String, trim: true, default: '' },
+  to: { type: String, trim: true, default: '' },
+  airline: { type: String, trim: true, default: '' },
+  flightNumber: { type: String, trim: true, default: '' },
+  details: { type: String, trim: true, default: '' }
+});
+
 const tripSchema = new mongoose.Schema({
   title: { type: String, required: true },
   client: { type: mongoose.Schema.Types.ObjectId, ref: 'Client' },
@@ -29,7 +39,8 @@ const tripSchema = new mongoose.Schema({
   },
   flights: {
     arrival: { date: Date, flightNumber: String, details: String },
-    departure: { date: Date, flightNumber: String, details: String }
+    departure: { date: Date, flightNumber: String, details: String },
+    domestic: { type: [domesticFlightSchema], default: [] }
   },
   driverLogistics: {
     location: { type: String, trim: true, default: '' },

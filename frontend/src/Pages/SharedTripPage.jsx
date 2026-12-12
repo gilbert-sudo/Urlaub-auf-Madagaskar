@@ -13,6 +13,14 @@ import { resolveStoredHotelPhotoUrl } from '../utils/hotelPhoto';
 import { normalizeDayActivities, getCategoryConfig, getTimeSlotConfig } from '../utils/activityHelpers';
 import { resolveTripMealPlan } from '../utils/tripLogisticsHelpers';
 import {
+  resolveDayTransportMode,
+  getTransportModeConfig,
+  buildUnifiedTripFlights,
+  buildMapRouteSegments,
+  buildCurvedFlightPath,
+  getFlightPathMidpoint,
+} from '../utils/flightHelpers';
+import {
   normalizeShareSettings,
   downloadClientTripPdf,
   AGENCY_INFO,
@@ -40,6 +48,8 @@ export function SharedTripPage() {
   const mapRef = useRef(null);
   const isAutoScrolling = useRef(false);
   const [directionsResponses, setDirectionsResponses] = useState([]);
+  const [flightSegments, setFlightSegments] = useState([]);
+  const [boatSegments, setBoatSegments] = useState([]);
   const [failedSegments, setFailedSegments] = useState([]);
   const [locationData, setLocationData] = useState({});
 
@@ -135,25 +145,31 @@ export function SharedTripPage() {
     let ignore = false;
     
     setDirectionsResponses([]);
+    setFlightSegments([]);
+    setBoatSegments([]);
     setFailedSegments([]);
-    
-    const validPoints = trip.itinerary
-      .filter(day => day?.coordinates && !isNaN(Number(day.coordinates.lat)) && !isNaN(Number(day.coordinates.lng)))
-      .map(day => ({ lat: Number(day.coordinates.lat), lng: Number(day.coordinates.lng) }))
-      .filter((pt, idx, arr) => {
-        if (idx === 0) return true;
-        const prev = arr[idx - 1];
-        return Math.abs(pt.lat - prev.lat) > 0.0001 || Math.abs(pt.lng - prev.lng) > 0.0001;
-      });
-    if (validPoints.length < 2) return;
+
+    const domesticFlights = Array.isArray(trip?.flights?.domestic) ? trip.flights.domestic : [];
+    const routeSegments = buildMapRouteSegments(trip.itinerary, domesticFlights);
+    if (routeSegments.length === 0) return;
 
     const directionsService = new window.google.maps.DirectionsService();
 
-    const routeSegment = async (origin, destination, retryCount = 0) => {
+    const routeSegment = async (seg, retryCount = 0) => {
+      const { origin, destination, mode, label } = seg;
+      if (mode === 'flight') {
+        const path = buildCurvedFlightPath(origin, destination, 36, 0.24);
+        return { kind: 'flight', path, midpoint: getFlightPathMidpoint(path), label };
+      }
+      if (mode === 'boat') {
+        const path = buildCurvedFlightPath(origin, destination, 24, 0.12);
+        return { kind: 'boat', path, midpoint: getFlightPathMidpoint(path), label };
+      }
+
       try {
         const googleResult = await new Promise((resolve) => {
           directionsService.route(
-            { origin, destination, travelMode: window.google.maps.TravelMode.DRIVING },
+            { origin: { lat: origin.lat, lng: origin.lng }, destination: { lat: destination.lat, lng: destination.lng }, travelMode: window.google.maps.TravelMode.DRIVING },
             (result, status) => resolve({ result, status })
           );
         });
@@ -163,12 +179,12 @@ export function SharedTripPage() {
             lat: typeof p.lat === 'function' ? p.lat() : p.lat,
             lng: typeof p.lng === 'function' ? p.lng() : p.lng
           }));
-          return { success: true, path };
+          return { kind: 'car', success: true, path };
         } 
         
         if (googleResult.status === window.google.maps.DirectionsStatus.OVER_QUERY_LIMIT && retryCount < 3) {
           await new Promise(r => setTimeout(r, 1500));
-          return routeSegment(origin, destination, retryCount + 1);
+          return routeSegment(seg, retryCount + 1);
         }
       } catch (err) {
         console.warn("Google Maps routing failed:", err);
@@ -180,28 +196,29 @@ export function SharedTripPage() {
         
         if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
           const coords = data.routes[0].geometry.coordinates.map(c => ({ lat: c[1], lng: c[0] }));
-          return { success: true, path: coords };
+          return { kind: 'car', success: true, path: coords };
         }
       } catch (err) {
         console.warn("OSRM routing failed:", err);
       }
 
-      return { success: false, origin, destination };
+      return { kind: 'car', success: false, origin, destination };
     };
 
     const fetchAllSegments = async () => {
-      const promises = [];
-      for (let i = 0; i < validPoints.length - 1; i++) {
-        promises.push(routeSegment(validPoints[i], validPoints[i + 1]));
-      }
-      
-      const results = await Promise.all(promises);
+      const results = await Promise.all(routeSegments.map((seg) => routeSegment(seg)));
       
       const successfulResponses = [];
+      const nextFlightSegments = [];
+      const nextBoatSegments = [];
       const failedPolylineSegments = [];
       
       results.forEach(res => {
-        if (res.success) {
+        if (res.kind === 'flight') {
+          nextFlightSegments.push(res);
+        } else if (res.kind === 'boat') {
+          nextBoatSegments.push(res);
+        } else if (res.success) {
           successfulResponses.push(res.path);
         } else {
           failedPolylineSegments.push([res.origin, res.destination]);
@@ -211,6 +228,8 @@ export function SharedTripPage() {
       if (ignore) return;
       
       setDirectionsResponses(successfulResponses);
+      setFlightSegments(nextFlightSegments);
+      setBoatSegments(nextBoatSegments);
       setFailedSegments(failedPolylineSegments);
     };
 
@@ -567,44 +586,67 @@ export function SharedTripPage() {
               </div>
             )}
             
-            {/* Quick Info (Flights) */}
-            {(trip.flights?.arrival || trip.flights?.departure) && (
-              <div className="bg-white rounded-[2rem] border border-gray-100 shadow-[0_4px_20px_rgb(0,0,0,0.03)] overflow-hidden flex flex-col">
-                <div className="bg-slate-900 px-5 py-3 flex items-center justify-between">
-                  <h3 className="text-xs font-black text-white uppercase tracking-[0.2em] flex items-center gap-1.5">
-                    <Plane size={14} className="text-blue-400" /> Flight Info
-                  </h3>
-                  <div className="px-2 py-0.5 bg-blue-500/20 rounded-full text-xs font-bold text-blue-300 tracking-wider">CONFIRMED</div>
-                </div>
-                
-                <div className="p-4 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-blue-50/40 to-white flex flex-col gap-3">
-                  {trip.flights.arrival?.flightNumber && (
-                    <div className="flex justify-between items-center bg-gray-50/80 rounded-[1.25rem] p-3 border border-gray-100/50">
-                      <div className="flex flex-col">
-                        <span className="text-[11px] font-extrabold text-gray-400 uppercase tracking-widest">Arrival</span>
-                        <span className="text-lg font-black text-gray-900 mt-0.5">{trip.flights.arrival.flightNumber}</span>
-                      </div>
-                      <div className="flex flex-col items-end">
-                        <span className="text-[11px] font-extrabold text-gray-400 uppercase tracking-widest">Date</span>
-                        <span className="text-sm font-bold text-gray-700 mt-0.5">{new Date(trip.flights.arrival.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span>
-                      </div>
+            {/* Quick Info (Flights: International + Domestic) */}
+            {(() => {
+              const allFlights = buildUnifiedTripFlights(trip, {
+                arrivalLabel: uiText.arrivalLabel,
+                departureLabel: uiText.departureLabel,
+                formatDate: (d) => new Date(d).toLocaleDateString(uiText.locale, { month: 'short', day: 'numeric' }),
+              });
+              if (allFlights.length === 0) return null;
+              return (
+                <div className="bg-white rounded-[2rem] border border-gray-100 shadow-[0_4px_20px_rgb(0,0,0,0.03)] overflow-hidden flex flex-col">
+                  <div className="bg-slate-900 px-5 py-3 flex items-center justify-between">
+                    <h3 className="text-xs font-black text-white uppercase tracking-[0.2em] flex items-center gap-1.5">
+                      <Plane size={14} className="text-blue-400" /> {uiText.flightsTitle}
+                    </h3>
+                    <div className="px-2 py-0.5 bg-blue-500/20 rounded-full text-xs font-bold text-blue-300 tracking-wider">
+                      {allFlights.length} {allFlights.length === 1 ? 'FLIGHT' : 'FLIGHTS'}
                     </div>
-                  )}
-                  {trip.flights.departure?.flightNumber && (
-                    <div className="flex justify-between items-center bg-gray-50/80 rounded-[1.25rem] p-3 border border-gray-100/50">
-                      <div className="flex flex-col">
-                        <span className="text-[11px] font-extrabold text-gray-400 uppercase tracking-widest">Departure</span>
-                        <span className="text-lg font-black text-gray-900 mt-0.5">{trip.flights.departure.flightNumber}</span>
+                  </div>
+                  
+                  <div className="p-4 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-blue-50/40 to-white flex flex-col gap-3">
+                    {allFlights.map((fl) => (
+                      <div
+                        key={fl.id}
+                        className={`flex justify-between items-center rounded-[1.25rem] p-3 border ${
+                          fl.isDomestic
+                            ? 'bg-indigo-50/70 border-indigo-200/70'
+                            : 'bg-gray-50/80 border-gray-100/50'
+                        }`}
+                      >
+                        <div className="flex flex-col min-w-0 pr-2">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className={`text-[10px] font-extrabold uppercase tracking-widest ${fl.isDomestic ? 'text-indigo-600' : 'text-gray-400'}`}>
+                              {fl.isDomestic ? 'Domestic Flight' : fl.route}
+                            </span>
+                            {fl.dayNumber && (
+                              <span className="px-1.5 py-0.5 rounded-full bg-indigo-600 text-white text-[9px] font-black">
+                                D{fl.dayNumber}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-base font-black text-gray-900 mt-0.5 truncate">
+                            {fl.isDomestic ? fl.route : (fl.flightNo !== '—' ? fl.flightNo : fl.route)}
+                          </span>
+                          {(fl.isDomestic ? fl.flightNo !== '—' || fl.details !== '—' : fl.details !== '—') && (
+                            <span className="text-[11px] font-semibold text-gray-500 truncate mt-0.5">
+                              {fl.isDomestic
+                                ? [fl.flightNo !== '—' ? fl.flightNo : '', fl.details !== '—' ? fl.details : ''].filter(Boolean).join(' • ')
+                                : fl.details}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-col items-end shrink-0">
+                          <span className="text-[11px] font-extrabold text-gray-400 uppercase tracking-widest">Date</span>
+                          <span className="text-sm font-bold text-gray-700 mt-0.5">{fl.date}</span>
+                        </div>
                       </div>
-                      <div className="flex flex-col items-end">
-                        <span className="text-[11px] font-extrabold text-gray-400 uppercase tracking-widest">Date</span>
-                        <span className="text-sm font-bold text-gray-700 mt-0.5">{new Date(trip.flights.departure.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span>
-                      </div>
-                    </div>
-                  )}
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {/* Daily Itinerary */}
             <div>
@@ -629,20 +671,33 @@ export function SharedTripPage() {
                         : 'bg-white shadow-sm border-gray-100 hover:bg-gray-50 hover:border-gray-200'
                       }`}
                     >
-                      <div className="flex items-center gap-3">
-                        <div className={`w-12 h-12 rounded-full flex items-center justify-center font-black text-sm transition-colors shrink-0 ${
-                          isActive ? 'bg-brand-primary text-white shadow-md' : 'bg-gray-100 text-gray-500'
-                        }`}>
-                          D{day.dayNumber}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-3">
+                          <div className={`w-12 h-12 rounded-full flex items-center justify-center font-black text-sm transition-colors shrink-0 ${
+                            isActive ? 'bg-brand-primary text-white shadow-md' : 'bg-gray-100 text-gray-500'
+                          }`}>
+                            D{day.dayNumber}
+                          </div>
+                          <div className="flex flex-col">
+                            <span className={`text-xs font-black uppercase tracking-[0.15em] mb-0.5 ${isActive ? 'text-brand-primary' : 'text-gray-400'}`}>
+                              {day.date ? new Date(day.date).toLocaleDateString(undefined, { weekday: 'long' }) : 'Day ' + day.dayNumber}
+                            </span>
+                            <span className="text-xl font-display font-bold tracking-tight text-gray-900 leading-tight">
+                              {day.date ? new Date(day.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : 'Explore'}
+                            </span>
+                          </div>
                         </div>
-                        <div className="flex flex-col">
-                          <span className={`text-xs font-black uppercase tracking-[0.15em] mb-0.5 ${isActive ? 'text-brand-primary' : 'text-gray-400'}`}>
-                            {day.date ? new Date(day.date).toLocaleDateString(undefined, { weekday: 'long' }) : 'Day ' + day.dayNumber}
-                          </span>
-                          <span className="text-xl font-display font-bold tracking-tight text-gray-900 leading-tight">
-                            {day.date ? new Date(day.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : 'Explore'}
-                          </span>
-                        </div>
+                        {(() => {
+                          const mode = resolveDayTransportMode(day, trip.flights?.domestic);
+                          if (mode === 'car') return null;
+                          const cfg = getTransportModeConfig(mode);
+                          const MIcon = cfg.icon;
+                          return (
+                            <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black shrink-0 ${cfg.solidBadgeClass}`}>
+                              <MIcon size={11} /> {cfg.shortLabel}
+                            </span>
+                          );
+                        })()}
                       </div>
 
                       {(() => {
@@ -808,6 +863,57 @@ export function SharedTripPage() {
                 key={`osrm-${idx}`}
                 path={path} 
                 options={{ strokeColor: '#f97316', strokeOpacity: 0.8, strokeWeight: 5, geodesic: true }} 
+              />
+            ))}
+            {flightSegments.map((seg, idx) => (
+              <React.Fragment key={`shared-flight-${idx}`}>
+                <PolylineF
+                  path={seg.path}
+                  options={{
+                    strokeColor: '#ffffff',
+                    strokeOpacity: 0.75,
+                    strokeWeight: 6.5,
+                    zIndex: 4,
+                  }}
+                />
+                <PolylineF
+                  path={seg.path}
+                  options={{
+                    strokeColor: '#4f46e5',
+                    strokeOpacity: 0,
+                    strokeWeight: 4,
+                    zIndex: 5,
+                    icons: [{
+                      icon: { path: 'M 0,-1 0,1', strokeOpacity: 1, strokeColor: '#4f46e5', scale: 3.8 },
+                      offset: '0',
+                      repeat: '16px'
+                    }]
+                  }}
+                />
+                {seg.midpoint?.position && (
+                  <OverlayViewF position={seg.midpoint.position} mapPaneName={OverlayView.OVERLAY_MOUSE_TARGET}>
+                    <div className="transform -translate-x-1/2 -translate-y-1/2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-600 text-white border-2 border-white shadow-xl pointer-events-none whitespace-nowrap">
+                      <Plane size={12} style={{ transform: `rotate(${(seg.midpoint.bearingDeg || 0) - 45}deg)` }} />
+                      {seg.label && <span className="text-[10px] font-black tracking-wide">{seg.label}</span>}
+                    </div>
+                  </OverlayViewF>
+                )}
+              </React.Fragment>
+            ))}
+            {boatSegments.map((seg, idx) => (
+              <PolylineF
+                key={`shared-boat-${idx}`}
+                path={seg.path}
+                options={{
+                  strokeColor: '#0284c7',
+                  strokeOpacity: 0,
+                  strokeWeight: 3,
+                  icons: [{
+                    icon: { path: 'M 0,-1 0,1', strokeOpacity: 0.9, strokeColor: '#0284c7', scale: 3 },
+                    offset: '0',
+                    repeat: '12px'
+                  }]
+                }}
               />
             ))}
             {failedSegments.map((segment, idx) => (

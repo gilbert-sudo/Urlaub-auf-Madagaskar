@@ -21,6 +21,11 @@ const itineraryItemSchema = new mongoose.Schema({
   activityItems: { type: [itineraryActivitySchema], default: [] },
   hotel: { type: mongoose.Schema.Types.ObjectId, ref: 'Hotel' },
   stayGroupId: { type: String, trim: true, default: '' },
+  transportMode: {
+    type: String,
+    enum: ['car', 'flight', 'boat', 'none'],
+    default: 'car'
+  },
   locationDetails: String, // For the driver's specific logistic location (e.g., Location N°3)
   coordinates: {
     lat: Number,

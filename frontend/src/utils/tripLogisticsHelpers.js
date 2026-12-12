@@ -4,6 +4,7 @@ import {
   getUniqueTripDrivers,
   getDriverType,
 } from './driverHelpers';
+import { resolveDayTransportMode } from './flightHelpers';
 
 export const MEAL_PLAN_OPTIONS = [
   {
@@ -276,10 +277,13 @@ export function computeLogisticsSuggestions(trip, tripEvents = [], drivers = [],
   if (itinerary.length > 0) {
     let normalDriverDays = 0;
     let explicitLocationDays = 0;
+    let roadTransportDays = 0;
+    const domesticFlights = Array.isArray(trip?.flights?.domestic) ? trip.flights.domestic : [];
 
     itinerary.forEach((item, idx) => {
       const dayKey = resolveItineraryDayKey(item, idx, trip?.startDate);
       const dayMatches = getScheduledDriversForDay(dayKey, tripEvents, drivers);
+      const dayMode = resolveDayTransportMode(item, domesticFlights);
 
       if (focusedEntry) {
         const coversDay = dayMatches.some(
@@ -294,6 +298,9 @@ export function computeLogisticsSuggestions(trip, tripEvents = [], drivers = [],
           hotelNights += 1;
         }
       } else {
+        if (dayMode === 'car') {
+          roadTransportDays += 1;
+        }
         if (dayMatches.some((m) => m.driverType === 'Normal')) {
           normalDriverDays += 1;
         }
@@ -313,7 +320,7 @@ export function computeLogisticsSuggestions(trip, tripEvents = [], drivers = [],
     } else if (explicitLocationDays > 0) {
       rentalDays = explicitLocationDays;
     } else {
-      rentalDays = itinerary.length;
+      rentalDays = roadTransportDays > 0 ? roadTransportDays : itinerary.length;
     }
   } else if (focusedEntry) {
     rentalDays = focusedEntry.totalDays;

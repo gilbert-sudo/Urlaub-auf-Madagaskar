@@ -15,6 +15,10 @@ import {
   getMealPlanFlags,
   getDriverLogisticsForScope,
 } from './tripLogisticsHelpers';
+import {
+  resolveDayTransportMode,
+  buildUnifiedTripFlights,
+} from './flightHelpers';
 
 /**
  * Builds document data objects for ClientItineraryDoc, DriverItineraryDoc,
@@ -54,10 +58,13 @@ export function buildTripDocumentsData(trip, tripEvents = [], drivers = [], opti
     ? uniqueDrivers.find((d) => String(d.driver?._id) === String(focusDriverId))
     : null;
 
+  const domesticFlights = Array.isArray(trip?.flights?.domestic) ? trip.flights.domestic : [];
+
   const baseItineraryRows = (trip.itinerary || []).map((item, idx) => {
     const dayKey = resolveItineraryDayKey(item, idx, trip.startDate);
     const dayMatches = getScheduledDriversForDay(dayKey, tripEvents, drivers);
     const scheduledDriverText = formatDayDriversSummary(dayMatches, '');
+    const transportMode = resolveDayTransportMode(item, domesticFlights);
     const isFocusedDriverDay = focusedDriverEntry
       ? dayMatches.some((m) => String(m.driver?._id) === String(focusedDriverEntry.driver?._id))
       : true;
@@ -70,32 +77,19 @@ export function buildTripDocumentsData(trip, tripEvents = [], drivers = [], opti
       activityItems: normalizeDayActivities(item),
       hotel: item.hotel?.name || 'N/A',
       locationDetails: item.locationDetails || '',
+      transportMode,
       dayMatches,
       scheduledDriverText,
       isFocusedDriverDay,
     };
   });
 
-  const flights = [
-    trip.flights?.arrival?.date
-      ? {
-          id: 1,
-          date: new Date(trip.flights.arrival.date).toLocaleDateString(),
-          route: 'Ankunft',
-          flightNo: trip.flights.arrival.flightNumber,
-          details: trip.flights.arrival.details,
-        }
-      : null,
-    trip.flights?.departure?.date
-      ? {
-          id: 2,
-          date: new Date(trip.flights.departure.date).toLocaleDateString(),
-          route: 'Rückflug',
-          flightNo: trip.flights.departure.flightNumber,
-          details: trip.flights.departure.details,
-        }
-      : null,
-  ].filter(Boolean);
+  const flights = buildUnifiedTripFlights(trip, {
+    arrivalLabel: 'Ankunft',
+    departureLabel: 'Rückflug',
+    domesticFallbackLabel: 'Inlandsflug',
+    formatDate: (d) => new Date(d).toLocaleDateString(),
+  });
 
   const formattedClientDoc = {
     agency: 'Urlaub auf Madagaskar',
@@ -108,7 +102,7 @@ export function buildTripDocumentsData(trip, tripEvents = [], drivers = [], opti
     price: trip.totalPrice !== undefined && trip.totalPrice !== null ? `${trip.totalPrice} €` : 'Auf Anfrage',
     itinerary: baseItineraryRows.map((row) => ({
       ...row,
-      driver: row.scheduledDriverText || 'TBD',
+      driver: row.scheduledDriverText || (row.transportMode === 'flight' ? 'Inlandsflug' : 'TBD'),
     })),
     flights,
     inclusions: trip.inclusions || [],
@@ -137,7 +131,7 @@ export function buildTripDocumentsData(trip, tripEvents = [], drivers = [], opti
     itinerary: (driverDocRows.length > 0 ? driverDocRows : baseItineraryRows).map((row) => {
       const driverPart = row.scheduledDriverText;
       const locPart = row.locationDetails;
-      let combined = 'Unassigned';
+      let combined = row.transportMode === 'flight' ? 'Inlandsflug' : 'Unassigned';
       if (driverPart && locPart && locPart.toLowerCase() !== driverPart.toLowerCase()) {
         combined = `${driverPart} — ${locPart}`;
       } else if (driverPart) {
