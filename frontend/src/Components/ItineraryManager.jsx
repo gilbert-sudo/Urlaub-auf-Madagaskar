@@ -140,6 +140,13 @@ export function ItineraryManager({ trip }) {
   }, [trip, dispatch]);
 
   const handleItineraryChange = (index, field, value) => {
+    if (field === 'transportMode' && value !== 'flight') {
+      const targetDayNum = itinerary[index]?.dayNumber;
+      if (targetDayNum && domesticFlights.some((f) => Number(f.dayNumber) === Number(targetDayNum))) {
+        setDomesticFlights((prev) => prev.filter((f) => Number(f.dayNumber) !== Number(targetDayNum)));
+        setDomesticFlightsTouched(true);
+      }
+    }
     dispatch(updateDay({ index, data: { [field]: value } }));
   };
 

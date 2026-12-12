@@ -148,40 +148,61 @@ export function FlightInformationManager({ trip }) {
     setIsEditing(false);
   };
 
+  const buildCleanFlightsPayload = (sourceFlights) => {
+    const cleanDomestic = (sourceFlights.domestic || [])
+      .map((f) => ({
+        date: f.date ? new Date(f.date).toISOString() : undefined,
+        dayNumber: f.dayNumber !== '' && f.dayNumber !== null && f.dayNumber !== undefined
+          ? Number(f.dayNumber)
+          : undefined,
+        from: (f.from || '').trim(),
+        to: (f.to || '').trim(),
+        airline: (f.airline || '').trim(),
+        flightNumber: (f.flightNumber || '').trim(),
+        details: (f.details || '').trim()
+      }))
+      .filter((f) => Boolean(f.date || f.from || f.to || f.airline || f.flightNumber || f.details));
+
+    return {
+      arrival: {
+        flightNumber: sourceFlights.arrival?.flightNumber ? sourceFlights.arrival.flightNumber.trim() : '',
+        details: sourceFlights.arrival?.details ? sourceFlights.arrival.details.trim() : '',
+        date: sourceFlights.arrival?.date ? new Date(sourceFlights.arrival.date).toISOString() : undefined
+      },
+      departure: {
+        flightNumber: sourceFlights.departure?.flightNumber ? sourceFlights.departure.flightNumber.trim() : '',
+        details: sourceFlights.departure?.details ? sourceFlights.departure.details.trim() : '',
+        date: sourceFlights.departure?.date ? new Date(sourceFlights.departure.date).toISOString() : undefined
+      },
+      domestic: cleanDomestic
+    };
+  };
+
+  const handleQuickDeleteDomestic = async (index) => {
+    try {
+      setIsSaving(true);
+      const nextFlights = {
+        ...flights,
+        domestic: (flights.domestic || []).filter((_, i) => i !== index)
+      };
+      const cleanFlights = buildCleanFlightsPayload(nextFlights);
+      const updated = await dispatch(updateTrip({ id: trip._id, data: { flights: cleanFlights } })).unwrap();
+      setFlights(getInitialFlightState(updated));
+      setHasChanges(false);
+      toast.success('National flight removed.');
+    } catch (err) {
+      toast.error('Failed to remove flight: ' + (err.message || 'Unknown error'));
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   const handleSave = async () => {
     try {
       setIsSaving(true);
-
-      const cleanDomestic = (flights.domestic || [])
-        .map((f) => ({
-          date: f.date ? new Date(f.date).toISOString() : undefined,
-          dayNumber: f.dayNumber !== '' && f.dayNumber !== null && f.dayNumber !== undefined
-            ? Number(f.dayNumber)
-            : undefined,
-          from: (f.from || '').trim(),
-          to: (f.to || '').trim(),
-          airline: (f.airline || '').trim(),
-          flightNumber: (f.flightNumber || '').trim(),
-          details: (f.details || '').trim()
-        }))
-        .filter((f) => Boolean(f.date || f.from || f.to || f.airline || f.flightNumber || f.details));
-
-      const cleanFlights = {
-        arrival: {
-          flightNumber: flights.arrival?.flightNumber ? flights.arrival.flightNumber.trim() : '',
-          details: flights.arrival?.details ? flights.arrival.details.trim() : '',
-          date: flights.arrival?.date ? new Date(flights.arrival.date).toISOString() : undefined
-        },
-        departure: {
-          flightNumber: flights.departure?.flightNumber ? flights.departure.flightNumber.trim() : '',
-          details: flights.departure?.details ? flights.departure.details.trim() : '',
-          date: flights.departure?.date ? new Date(flights.departure.date).toISOString() : undefined
-        },
-        domestic: cleanDomestic
-      };
-
-      await dispatch(updateTrip({ id: trip._id, data: { flights: cleanFlights } })).unwrap();
-      dispatch(fetchTripById(trip._id));
+      const cleanFlights = buildCleanFlightsPayload(flights);
+      const updated = await dispatch(updateTrip({ id: trip._id, data: { flights: cleanFlights } })).unwrap();
+      setFlights(getInitialFlightState(updated));
 
       toast.success('Flight information updated successfully!');
       setHasChanges(false);
@@ -521,12 +542,23 @@ export function FlightInformationManager({ trip }) {
                             <span>{dom.to || 'Destination'}</span>
                           </span>
                         </div>
-                        {(dom.airline || dom.flightNumber) && (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-stone-900 text-white dark:bg-white dark:text-stone-900 text-[11px] font-black shrink-0">
-                            <Ticket size={11} />
-                            {[dom.airline, dom.flightNumber].filter(Boolean).join(' ')}
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {(dom.airline || dom.flightNumber) && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-stone-900 text-white dark:bg-white dark:text-stone-900 text-[11px] font-black shrink-0">
+                              <Ticket size={11} />
+                              {[dom.airline, dom.flightNumber].filter(Boolean).join(' ')}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isSaving}
+                            onClick={() => handleQuickDeleteDomestic(idx)}
+                            className="p-1.5 rounded-full text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors disabled:opacity-50"
+                            title="Remove national flight"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-3 text-xs font-bold text-slate-600 dark:text-slate-300">

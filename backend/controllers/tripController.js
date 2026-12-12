@@ -256,6 +256,10 @@ exports.updateTrip = async (req, res) => {
   const { itinerary, ...tripData } = req.body;
   const sanitizedTripData = sanitizeTripData(tripData);
   try {
+    const existingTrip = sanitizedTripData.flights !== undefined && itinerary === undefined
+      ? await Trip.findById(req.params.id).select('flights')
+      : null;
+
     let trip = await Trip.findByIdAndUpdate(req.params.id, sanitizedTripData, { new: true });
     if (!trip) return res.status(404).json({ message: 'Trip not found' });
 
@@ -276,6 +280,40 @@ exports.updateTrip = async (req, res) => {
         trip.itinerary = [];
       }
       await trip.save();
+    } else if (sanitizedTripData.flights !== undefined && Array.isArray(sanitizedTripData.flights.domestic)) {
+      // Keep ItineraryItem.transportMode in sync when domestic flights are added/edited/removed from Flight Manager
+      const prevDomestic = Array.isArray(existingTrip?.flights?.domestic) ? existingTrip.flights.domestic : [];
+      const nextDomestic = sanitizedTripData.flights.domestic;
+
+      const prevLinkedDays = new Set(
+        prevDomestic.map((f) => Number(f?.dayNumber)).filter((n) => Number.isFinite(n) && n > 0)
+      );
+      const nextLinkedDays = new Set(
+        nextDomestic.map((f) => Number(f?.dayNumber)).filter((n) => Number.isFinite(n) && n > 0)
+      );
+
+      if (nextDomestic.length === 0) {
+        // All domestic flights removed -> reset any flight-mode itinerary days back to car
+        await ItineraryItem.updateMany(
+          { trip: trip._id, transportMode: 'flight' },
+          { $set: { transportMode: 'car' } }
+        );
+      } else {
+        const removedDays = Array.from(prevLinkedDays).filter((n) => !nextLinkedDays.has(n));
+        if (removedDays.length > 0) {
+          await ItineraryItem.updateMany(
+            { trip: trip._id, dayNumber: { $in: removedDays }, transportMode: 'flight' },
+            { $set: { transportMode: 'car' } }
+          );
+        }
+        const linkedDaysArr = Array.from(nextLinkedDays);
+        if (linkedDaysArr.length > 0) {
+          await ItineraryItem.updateMany(
+            { trip: trip._id, dayNumber: { $in: linkedDaysArr } },
+            { $set: { transportMode: 'flight' } }
+          );
+        }
+      }
     }
 
     await trip.populate([

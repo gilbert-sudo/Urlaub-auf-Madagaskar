@@ -752,22 +752,26 @@ export function TripDetailsPage() {
     formattedVoucherDoc
   } = tripDocuments || {};
 
-  // Calculate driver coverage and domestic flight count across itinerary days
+  // Calculate driver coverage and accurate domestic flight count across itinerary days
   const tripDomesticFlights = Array.isArray(trip.flights?.domestic) ? trip.flights.domestic : [];
+  const linkedDomesticDaySet = new Set(
+    tripDomesticFlights.map((f) => Number(f?.dayNumber)).filter((n) => Number.isFinite(n) && n > 0)
+  );
   const itineraryDriverCoverage = (trip.itinerary || []).reduce(
     (acc, item, idx) => {
       const mode = resolveDayTransportMode(item, tripDomesticFlights);
       const dayKey = resolveItineraryDayKey(item, idx, trip.startDate);
       const matches = getScheduledDriversForDay(dayKey, tripEvents, drivers);
+      const isUnlinkedFlightDay = mode === 'flight' && !linkedDomesticDaySet.has(Number(item.dayNumber));
       return {
         total: acc.total + 1,
         covered: acc.covered + (matches.length > 0 ? 1 : 0),
-        flightDays: acc.flightDays + (mode === 'flight' ? 1 : 0),
+        unlinkedFlightDays: acc.unlinkedFlightDays + (isUnlinkedFlightDay ? 1 : 0),
       };
     },
-    { total: 0, covered: 0, flightDays: 0 }
+    { total: 0, covered: 0, unlinkedFlightDays: 0 }
   );
-  const domesticFlightBadgeCount = Math.max(tripDomesticFlights.length, itineraryDriverCoverage.flightDays);
+  const domesticFlightBadgeCount = tripDomesticFlights.length + itineraryDriverCoverage.unlinkedFlightDays;
 
   const statusInfo = STATUS_CONFIG[trip.status] || STATUS_CONFIG.Inquiry;
   const GuestIcon = getGuestTypeIcon(trip.guestType);

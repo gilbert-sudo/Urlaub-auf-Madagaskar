@@ -86,8 +86,6 @@ export function getTransportModeConfig(mode = 'car') {
   return TRANSPORT_MODE_MAP[mode] || TRANSPORT_MODE_MAP.car;
 }
 
-const DOMESTIC_FLIGHT_TEXT_RE = /\b(inlandsflug|domestic flight|national flight|vol int[eé]rieur|vol national|vol domestique)\b/i;
-
 export function resolveAirportInfo(text = '') {
   const lower = String(text || '').toLowerCase();
   if (!lower) return null;
@@ -103,8 +101,7 @@ export function resolveAirportInfo(text = '') {
  * Priority:
  * 1. Explicit non-default mode ('flight' | 'boat' | 'none')
  * 2. Linked domestic flight on this dayNumber
- * 3. Explicit domestic-flight keywords in activities or locationDetails (e.g. "Inlandsflug")
- * 4. Default 'car'
+ * 3. Default 'car'
  */
 export function resolveDayTransportMode(day, domesticFlights = []) {
   if (day?.transportMode && day.transportMode !== 'car' && TRANSPORT_MODE_MAP[day.transportMode]) {
@@ -115,16 +112,6 @@ export function resolveDayTransportMode(day, domesticFlights = []) {
       (f) => f && Number(f.dayNumber) === Number(day.dayNumber)
     );
     if (linked) return 'flight';
-  }
-  const textBlob = [
-    day?.locationDetails,
-    day?.activities,
-    ...(Array.isArray(day?.activityItems) ? day.activityItems.map((a) => a?.title) : []),
-  ]
-    .filter(Boolean)
-    .join(' ');
-  if (DOMESTIC_FLIGHT_TEXT_RE.test(textBlob)) {
-    return 'flight';
   }
   return 'car';
 }
